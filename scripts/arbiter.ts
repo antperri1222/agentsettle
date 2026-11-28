@@ -19,6 +19,8 @@ import { getNetwork } from '../sdk/networks.ts';
 import { RelayClient } from '../sdk/relay.ts';
 import { formatUsdcUnits, hashEvidence } from '../sdk/terms.ts';
 import { assertEnvMatchesFile } from '../sdk/env-guard.ts';
+import { preferWorkingIpFamily } from '../sdk/net.ts';
+preferWorkingIpFamily();
 
 try { assertEnvMatchesFile(new URL('../.env', import.meta.url).pathname); } catch (e) { console.error(`✗ ${(e as Error).message}`); process.exit(1); }
 const args = process.argv.slice(2);

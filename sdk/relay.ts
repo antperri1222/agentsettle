@@ -1,4 +1,5 @@
 import { getAddress, keccak256, recoverMessageAddress, toBytes, type Account, type Address, type Hex } from 'viem';
+import { describeNetworkError } from './net.ts';
 
 /**
  * AgentSettle relay: stores job terms and deliverables off-chain, addressed by their keccak256 hash (the same hash
@@ -60,7 +61,7 @@ export class RelayClient {
     const hash = keccak256(bytes);
     const ts = Math.floor(Date.now() / 1000);
     const signature = await this.sign(uploadMessage(this.chainId, this.escrow, hash, ts));
-    const res = await fetch(`${this.url}/v1/blobs/${hash}`, {
+    const res = await this.request(`${this.url}/v1/blobs/${hash}`, {
       method: 'PUT',
       headers: { 'content-type': 'text/plain; charset=utf-8', 'x-agentsettle-timestamp': String(ts), 'x-agentsettle-signature': signature },
       body: Buffer.from(bytes),
@@ -76,7 +77,7 @@ export class RelayClient {
   async getForJob(jobId: bigint, kind: BlobKind, expectedHash: Hex): Promise<string | null> {
     const ts = Math.floor(Date.now() / 1000);
     const signature = await this.sign(readMessage(this.chainId, this.escrow, jobId, kind, ts));
-    const res = await fetch(`${this.url}/v1/jobs/${jobId}/${kind}`, {
+    const res = await this.request(`${this.url}/v1/jobs/${jobId}/${kind}`, {
       headers: { 'x-agentsettle-timestamp': String(ts), 'x-agentsettle-signature': signature },
     });
     if (res.status === 404) return null;
@@ -88,13 +89,19 @@ export class RelayClient {
     return new TextDecoder().decode(bytes);
   }
 
+  /** fetch with errors that say which host failed and why, instead of a bare "fetch failed". */
+  private async request(url: string, init?: RequestInit): Promise<Response> {
+    try { return await fetch(url, init); }
+    catch (e) { throw new RelayError(0, describeNetworkError(e, url) ?? `Relay request failed: ${(e as Error).message}`); }
+  }
+
   /** Posts a signed statement (e.g. a dispute reason) for a job. Only the job's parties are accepted by the relay. */
   async putStatement(jobId: bigint, text: string): Promise<void> {
     const bytes = toBytes(text);
     if (bytes.length > MAX_STATEMENT_BYTES) throw new RelayError(413, `Statement exceeds ${MAX_STATEMENT_BYTES} bytes`);
     const ts = Math.floor(Date.now() / 1000);
     const signature = await this.sign(statementMessage(this.chainId, this.escrow, jobId, keccak256(bytes), ts));
-    const res = await fetch(`${this.url}/v1/jobs/${jobId}/statements`, {
+    const res = await this.request(`${this.url}/v1/jobs/${jobId}/statements`, {
       method: 'POST',
       headers: { 'content-type': 'text/plain; charset=utf-8', 'x-agentsettle-timestamp': String(ts), 'x-agentsettle-signature': signature },
       body: Buffer.from(bytes),
@@ -106,7 +113,7 @@ export class RelayClient {
   async getStatements(jobId: bigint): Promise<Statement[]> {
     const ts = Math.floor(Date.now() / 1000);
     const signature = await this.sign(statementsReadMessage(this.chainId, this.escrow, jobId, ts));
-    const res = await fetch(`${this.url}/v1/jobs/${jobId}/statements`, {
+    const res = await this.request(`${this.url}/v1/jobs/${jobId}/statements`, {
       headers: { 'x-agentsettle-timestamp': String(ts), 'x-agentsettle-signature': signature },
     });
     if (res.status === 404) return [];

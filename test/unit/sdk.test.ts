@@ -55,3 +55,17 @@ test('keystore: encrypt → decrypt round-trips; wrong password is rejected', as
   assert.equal(decryptKeystoreJson(json, 'correct horse'), key);
   assert.throws(() => decryptKeystoreJson(json, 'wrong'), /Wrong keystore password/);
 });
+
+test('network errors name the host and cause instead of a bare "fetch failed"', async () => {
+  const { describeNetworkError } = await import('../../sdk/net.ts');
+  const e = new TypeError('fetch failed', { cause: Object.assign(new Error('Connect Timeout Error (attempted addresses: 2606:4700::1, timeout: 10000ms)'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) });
+  const msg = describeNetworkError(e, 'https://agentsettle-production.up.railway.app/v1/blobs/0xabc');
+  assert.match(msg!, /Could not reach agentsettle-production\.up\.railway\.app \(UND_ERR_CONNECT_TIMEOUT: Connect Timeout Error/);
+  assert.match(msg!, /nothing on-chain changed unless a transaction hash was returned/);
+  assert.equal(describeNetworkError(new Error('execution reverted: InvalidState')), null, 'contract errors are not network errors');
+
+  const { RelayClient, RelayError } = await import('../../sdk/relay.ts');
+  const { privateKeyToAccount } = await import('viem/accounts');
+  const rc = new RelayClient({ url: 'http://127.0.0.1:39871', account: privateKeyToAccount('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d'), chainId: 31337, escrow: '0x0000000000000000000000000000000000000001' });
+  await assert.rejects(rc.put('hello'), (err: unknown) => err instanceof RelayError && /Could not reach 127\.0\.0\.1:39871 \(ECONNREFUSED/.test((err as Error).message));
+});

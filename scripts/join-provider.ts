@@ -27,6 +27,8 @@ import { AgentSettleClient } from '../sdk/client.ts';
 import { encryptKeystoreJson, keystorePath, loadKeystoreWithPasswordFile } from '../sdk/keystore.ts';
 import { localChain } from '../sdk/local.ts';
 import { getNetwork } from '../sdk/networks.ts';
+import { describeNetworkError, preferWorkingIpFamily } from '../sdk/net.ts';
+preferWorkingIpFamily();
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const deploymentFile = process.env.AGENTSETTLE_DEPLOYMENT_FILE || join(REPO, 'deployments', 'base-sepolia.json');
@@ -108,7 +110,7 @@ try {
   const h = await (await fetch(`${dep.relayUrl}/health`, { signal: AbortSignal.timeout(15_000) })).json();
   if (h.chainId !== network.chainId || getAddress(h.escrow) !== escrow) { bad(`relay ${dep.relayUrl} serves a different deployment`); ready = false; }
   else ok(`relay ${dep.relayUrl} is up`);
-} catch (e) { bad(`relay ${dep.relayUrl} unreachable: ${(e as Error).message}`); ready = false; }
+} catch (e) { bad(describeNetworkError(e, dep.relayUrl) ?? `relay ${dep.relayUrl} unreachable: ${(e as Error).message}`); ready = false; }
 
 const rpcUrl = process.env.BASE_SEPOLIA_RPC_URL || dep.rpcUrl || network.defaultRpcUrl;
 const chain: Chain = network.name === 'anvil' ? localChain(rpcUrl) : baseSepolia;

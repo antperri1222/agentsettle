@@ -20,6 +20,8 @@ import { devAccount, localChain } from '../sdk/local.ts';
 import { getNetwork } from '../sdk/networks.ts';
 import { formatUsdcUnits, parseUsdcUnits } from '../sdk/terms.ts';
 import { assertEnvMatchesFile } from '../sdk/env-guard.ts';
+import { preferWorkingIpFamily } from '../sdk/net.ts';
+preferWorkingIpFamily();
 
 try { assertEnvMatchesFile(new URL('../.env', import.meta.url).pathname); } catch (e) { console.error(`✗ ${(e as Error).message}`); process.exit(1); }
 const [cmd, ...args] = process.argv.slice(2);
@@ -77,7 +79,7 @@ async function onboard(provider: Address, ethTarget: string) {
   if (bal >= target) { console.log(`✓ provider already has ${formatEther(bal)} ETH for fees`); return; }
   const value = target - bal;
   const mine = await pub.getBalance({ address: owner });
-  if (mine < value * 2n) throw new Error(`Owner has only ${formatEther(mine)} ETH; get more from the Coinbase faucet first.`);
+  if (mine < value + parseEther('0.00002')) throw new Error(`Owner has only ${formatEther(mine)} ETH; get more from the Coinbase faucet first.`);
   const hash = await wallet.sendTransaction({ to: provider, value, chain, account: wallet.account! });
   const r = await pub.waitForTransactionReceipt({ hash, confirmations: network.confirmations });
   if (r.status !== 'success') throw new Error(`ETH transfer reverted: ${hash}`);

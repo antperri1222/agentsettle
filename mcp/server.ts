@@ -24,6 +24,8 @@ import { RelayClient } from '../sdk/relay.ts';
 import { devAccount, localChain } from '../sdk/local.ts';
 import { explorerAddress, explorerTx, getNetwork } from '../sdk/networks.ts';
 import { canonicalTerms, clientRefFromKey, formatUsdcUnits, hashEvidence, hashTerms, parseUsdcUnits, type TaskTermsV1 } from '../sdk/terms.ts';
+import { describeNetworkError, preferWorkingIpFamily } from '../sdk/net.ts';
+preferWorkingIpFamily();
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const envFile = join(REPO, '.env');
@@ -180,6 +182,7 @@ function exclusive<T>(fn: () => Promise<T>): Promise<T | ReturnType<typeof ok>> 
 const HINTS: Record<string, string> = {
   PolicyInactive: 'The owner has not granted this agent an active spend policy (or it expired). The owner must run `npm run owner -- policy ...`.',
   ProviderNotAllowed: 'That provider is not on the owner\'s allowlist for this agent. The owner must run `npm run owner -- allow <provider>`.',
+  NetworkError: 'A network request failed before anything was confirmed. Check the job with agentsettle_get_job (and any tx with agentsettle_tx_status) before retrying; retrying a deliver or create_job is safe once you have confirmed it did not go through.',
   ArbiterNotAllowed: 'That arbiter is not on the owner\'s arbiter allowlist for this agent. The owner must run `npm run owner -- allow-arbiter <arbiter>`.',
   PerJobCapExceeded: 'Amount exceeds the per-job cap set by the owner. Check limits with agentsettle_whoami.',
   DailyCapExceeded: 'This would exceed today\'s (UTC) spending cap set by the owner. Check limits with agentsettle_whoami.',
@@ -201,6 +204,8 @@ function fail(e: unknown) {
   }
   let code = e instanceof AgentSettleError ? e.code : 'Error';
   let msg = e instanceof Error ? (e as any).shortMessage ?? e.message : String(e);
+  const netErr = describeNetworkError(e);
+  if (netErr && !(e instanceof AgentSettleError)) { code = 'NetworkError'; msg = netErr; }
   if (/allowance/i.test(`${code} ${msg}`)) {
     code = 'InsufficientAllowance';
     msg = 'The owner\'s USDC allowance to the escrow is too low. The owner must run `npm run owner -- approve <amount>`.';
