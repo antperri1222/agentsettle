@@ -109,7 +109,7 @@ test('deploy:record verifies the new escrow on-chain and updates .env and the de
   const envFile = join(tmp, 'owner.env');
   writeFileSync(envFile, `ESCROW_ADDRESS=0x000000000000000000000000000000000000dEaD\nESCROW_DEPLOY_BLOCK=5\nARBITER_ADDRESS=${d.roles.arbiter}\nTREASURY_ADDRESS=${d.roles.treasury}\nOTHER=kept\n`);
   const depFile = join(tmp, 'dep.json');
-  writeFileSync(depFile, JSON.stringify({ network: 'anvil', chainId: 31337, escrow: '0x000000000000000000000000000000000000dEaD', deployBlock: 5, hiringBuyer: { label: 'Anthony' } }));
+  writeFileSync(depFile, JSON.stringify({ network: 'anvil', chainId: 31337, escrow: '0x000000000000000000000000000000000000dEaD', deployBlock: 5, hiringBuyer: { label: 'Anthony' }, builderCode: 'bc_test123' }));
   const out = await new Promise<{ code: number | null; out: string }>((resolve) => {
     const p = spawn(process.execPath, [join(REPO, 'scripts/record-deployment.ts')], {
       env: { PATH: process.env.PATH ?? '', AGENTSETTLE_NETWORK: 'anvil', AGENTSETTLE_RPC_URL: d.rpcUrl, BROADCAST_FILE: bc, AGENTSETTLE_ENV_FILE: envFile, AGENTSETTLE_DEPLOYMENT_FILE: depFile },
@@ -126,6 +126,7 @@ test('deploy:record verifies the new escrow on-chain and updates .env and the de
   assert.match(env, /^# previous escrow \(v1, deploy block 5\): 0x0+dEaD$/m);
   assert.match(env, new RegExp(`^AGENTSETTLE_DEFAULT_ARBITER=${d.roles.arbiter}$`, 'm'));
   assert.match(env, /^OTHER=kept$/m);
+  assert.match(env, /^BASE_BUILDER_CODE=bc_test123$/m, 'builder code copied from the deployment file');
   const dep = JSON.parse(readFileSync(depFile, 'utf8'));
   assert.equal(dep.escrow, getAddress(d.escrow));
   assert.equal(dep.version, 3);

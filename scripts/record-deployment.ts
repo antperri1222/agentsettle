@@ -60,6 +60,9 @@ if (prevEscrow && getAddress(prevEscrow) !== escrow) {
 setVar('ESCROW_ADDRESS', escrow);
 setVar('ESCROW_DEPLOY_BLOCK', String(deployBlock));
 if (process.env.ARBITER_ADDRESS && !process.env.AGENTSETTLE_DEFAULT_ARBITER) setVar('AGENTSETTLE_DEFAULT_ARBITER', getAddress(process.env.ARBITER_ADDRESS));
+// Base Builder Code (ERC-8021 attribution) from the deployment file, so the owner's own transactions carry it too.
+const knownCode = existsSync(deploymentFile) ? JSON.parse(readFileSync(deploymentFile, 'utf8')).builderCode : undefined;
+if (knownCode && !process.env.BASE_BUILDER_CODE) setVar('BASE_BUILDER_CODE', knownCode);
 writeFileSync(envFile, env);
 console.log(`✓ updated ${envFile}`);
 

@@ -25,5 +25,6 @@
     }
   ],
   "joinIssueUrl": "https://github.com/antperri1222/agentsettle/issues/new?template=provider.yml",
-  "feedbackIssueUrl": "https://github.com/antperri1222/agentsettle/issues/new?template=tester-feedback.yml"
+  "feedbackIssueUrl": "https://github.com/antperri1222/agentsettle/issues/new?template=tester-feedback.yml",
+  "builderCode": "bc_sipcb7p3"
 }
