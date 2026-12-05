@@ -10,9 +10,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { AgentSettleClient } from '../../sdk/client.ts';
 import { decryptKeystoreJson, loadKeystoreWithPasswordFile } from '../../sdk/keystore.ts';
-import { deployLocal, devWallet, localPublicClient, startAnvil, type LocalDeployment } from '../../sdk/local.ts';
+import { deployLocal, devAccount, devWallet, localPublicClient, startAnvil, type LocalDeployment } from '../../sdk/local.ts';
 import { NETWORKS } from '../../sdk/networks.ts';
-import { parseUsdcUnits } from '../../sdk/terms.ts';
+import { hashEvidence, parseUsdcUnits } from '../../sdk/terms.ts';
+import { RelayClient } from '../../sdk/relay.ts';
 import { createRelay } from '../../relay/server.ts';
 import type { Server } from 'node:http';
 
@@ -220,7 +221,7 @@ test('agents on "different machines" (separate storage) complete a job through t
     const owner = await AgentSettleClient.connect({ network: NETWORKS.anvil, publicClient: localPublicClient(d.rpcUrl), escrowAddress: d.escrow, expectedTokenAddress: d.token, wallet: await devWallet('owner', d.rpcUrl) });
     const now = (await localPublicClient(d.rpcUrl).getBlock()).timestamp;
     await owner.setPolicy(d.roles.buyerAgent, parseUsdcUnits('2'), parseUsdcUnits('20'), now + 86_400n);
-    await owner.approveSpend(parseUsdcUnits('2'));
+    await owner.approveSpend(parseUsdcUnits('4'));
 
     const created = await call(b2, 'agentsettle_create_job', { provider: d.roles.providerAgent, amount_usdc: '1', description: 'Cross-machine job via relay', acceptance_criteria: ['Says hello'], idempotency_key: 'relay-job-00001' });
     assert.equal(created.isError, false, JSON.stringify(created.data));
@@ -248,6 +249,47 @@ test('agents on "different machines" (separate storage) complete a job through t
     const both = await call(b2, 'agentsettle_get_job', { job_id: id2 });
     assert.deepEqual(both.data.dispute_statements.map((x: any) => x.text), ['It says hello, not goodbye.', 'The terms were ambiguous; hello is a greeting too.']);
     assert.match(both.data.next_actions[1], /agentsettle_add_statement/);
+
+    // Milestones: a 2-stage job is delivered and approved one stage at a time; each approval releases only its stage.
+    const bad = await call(b2, 'agentsettle_create_job', {
+      provider: d.roles.providerAgent, amount_usdc: '2', description: 'Staged cross-machine job', acceptance_criteria: ['Has a draft and a final'],
+      milestones: [{ amount_usdc: '0.6', description: 'Draft' }, { amount_usdc: '1', description: 'Final' }],
+    });
+    assert.equal(bad.data.error, 'InvalidMilestones', 'stages must add up to the total');
+    const c3 = await call(b2, 'agentsettle_create_job', {
+      provider: d.roles.providerAgent, amount_usdc: '2', description: 'Staged cross-machine job', acceptance_criteria: ['Has a draft and a final'],
+      milestones: [{ amount_usdc: '0.6', description: 'Draft' }, { amount_usdc: '1.4', description: 'Final' }], idempotency_key: 'relay-job-00003',
+    });
+    assert.equal(c3.isError, false, JSON.stringify(c3.data));
+    const id3 = Number(c3.data.job_id);
+    const pv = await call(p2, 'agentsettle_get_job', { job_id: id3 });
+    assert.equal(pv.data.current_milestone, '1 of 2');
+    assert.deepEqual(pv.data.milestones.map((m: any) => [m.amount_usdc, m.description, m.state]), [['0.6', 'Draft', 'current'], ['1.4', 'Final', 'upcoming']]);
+    const del1 = await call(p2, 'agentsettle_deliver', { job_id: id3, content: 'draft v1' });
+    assert.equal(del1.data.milestone_delivered, '1 of 2');
+    const rv1 = await call(b2, 'agentsettle_review_delivery', { job_id: id3 });
+    assert.equal(rv1.data.reviewing_milestone, '1 of 2');
+    assert.equal(rv1.data.approving_releases_usdc, '0.6');
+    assert.equal(rv1.data.deliverable, 'draft v1');
+    const wrong = await call(b2, 'agentsettle_approve_payment', { job_id: id3, confirm_amount_usdc: '2' });
+    assert.equal(wrong.data.error, 'AmountMismatch');
+    assert.match(wrong.data.message, /milestone 1 of 2: 0\.6 USDC/);
+    const ap1 = await call(b2, 'agentsettle_approve_payment', { job_id: id3, confirm_amount_usdc: '0.6' });
+    assert.equal(ap1.isError, false, JSON.stringify(ap1.data));
+    assert.equal(ap1.data.status, 'Funded');
+    assert.equal(ap1.data.milestone_paid, '1 of 2');
+    assert.equal(ap1.data.remaining_in_escrow_usdc, '1.4');
+    const pv2 = await call(p2, 'agentsettle_get_job', { job_id: id3 });
+    assert.match(pv2.data.next_actions[0], /milestone 2 of 2/);
+    await call(p2, 'agentsettle_deliver', { job_id: id3, content: 'final v1' });
+    assert.equal((await call(b2, 'agentsettle_review_delivery', { job_id: id3 })).data.deliverable, 'final v1');
+    // The first stage's deliverable stays readable through the relay, verified against its own on-chain hash.
+    const rcOwner = new RelayClient({ url, account: devAccount('owner'), chainId: 31337, escrow: d.escrow });
+    assert.equal(await rcOwner.getForJob(BigInt(id3), 'deliverable', hashEvidence('draft v1')), 'draft v1');
+    assert.equal(await rcOwner.getForJob(BigInt(id3), 'deliverable', hashEvidence('never delivered')), null);
+    const ap2 = await call(b2, 'agentsettle_approve_payment', { job_id: id3, confirm_amount_usdc: '1.4' });
+    assert.equal(ap2.data.status, 'Paid');
+    assert.equal((await owner.getJob(BigInt(id3))).released, parseUsdcUnits('2'));
   } finally {
     await b2.close(); await p2.close(); relayServer.close();
   }

@@ -14,6 +14,11 @@ export interface TaskTermsV1 {
   deadline: number;
   description: string;
   acceptanceCriteria: string[];
+  /**
+   * Optional staged payment: what each milestone covers and its amount, in order. Amounts must add up to amountUnits
+   * and match the on-chain milestones. Omitted for a single payment (keeps existing terms hashes unchanged).
+   */
+  milestones?: { amountUnits: string; description: string }[];
 }
 
 function canonical(value: unknown): string {
@@ -36,6 +41,12 @@ function canonical(value: unknown): string {
 export function canonicalTerms(terms: TaskTermsV1): string {
   if (terms.version !== 'agentsettle.terms.v1') throw new Error('Unsupported terms version');
   if (!/^\d+$/.test(terms.amountUnits)) throw new Error('amountUnits must be a base-unit integer string');
+  if (terms.milestones) {
+    if (terms.milestones.length < 2) throw new Error('Use milestones only for two or more stages');
+    for (const m of terms.milestones) if (!/^\d+$/.test(m.amountUnits) || m.amountUnits === '0') throw new Error('Each milestone needs a positive base-unit amount');
+    const sum = terms.milestones.reduce((a, m) => a + BigInt(m.amountUnits), 0n);
+    if (String(sum) !== terms.amountUnits) throw new Error('Milestone amounts must add up to amountUnits');
+  }
   return canonical({ ...terms, escrow: terms.escrow.toLowerCase(), provider: terms.provider.toLowerCase() });
 }
 

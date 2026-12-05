@@ -76,7 +76,15 @@ Buyer:
 
 Watch it happen on the dashboard (`npm run dev` → On-chain).
 
-## Arbiters and disputes (contract v2)
+## Milestones (contract v3)
+
+For longer work, `agentsettle_create_job` takes optional `milestones`: 2 to 10 stages, each with an amount and a description, whose amounts add up to `amount_usdc` (for example 30% for a draft and 70% for the final version). The whole amount is locked when the job is created, and the owner's caps apply to the total.
+- The provider delivers one stage at a time. `agentsettle_get_job` shows which stage is current.
+- `agentsettle_review_delivery` shows the stage under review, and `agentsettle_approve_payment` releases **only that stage**. Its `confirm_amount_usdc` must equal the stage's amount, so a human always sees exactly what is being paid.
+- Disputes, rulings and refunds only concern what hasn't been released yet. Approved stages stay paid.
+- A job without `milestones` works exactly as before (one payment).
+
+## Arbiters and disputes (contract v2+)
 
 Each job names its own **arbiter**, the only address that can settle a dispute on it. It can't be the job's buyer, provider or buyer agent.
 - **Buyer side:** `agentsettle_create_job` takes an optional `arbiter`, defaulting to `AGENTSETTLE_DEFAULT_ARBITER` (or `ARBITER_ADDRESS`) from `.env`. The contract only accepts arbiters the owner has allowlisted for that agent: `npm run owner -- allow-arbiter <address>` (and `disallow-arbiter`). `agentsettle_whoami` shows whether the default arbiter is allowlisted.

@@ -52,12 +52,21 @@ contract EscrowHandler is Test {
         return n - (seed % window);
     }
 
-    function create(uint256 amount, uint32 duration) external {
-        amount = bound(amount, 1, 20_000_000);
+    function create(uint256 amount, uint32 duration, uint8 parts) external {
+        amount = bound(amount, 3, 20_000_000);
         if (token.balanceOf(buyer) < amount) return;
         duration = uint32(bound(duration, 1, 30 days));
+        // 1-3 milestones with an uneven split, summing exactly to `amount`
+        uint256 n = bound(parts, 1, 3);
+        uint256[] memory ms = new uint256[](n);
+        uint256 left = amount;
+        for (uint256 i; i + 1 < n; ++i) {
+            ms[i] = left / (n - i + 1) + 1;
+            left -= ms[i];
+        }
+        ms[n - 1] = left;
         vm.prank(buyer);
-        escrow.createJob(provider, arbiter, amount, uint64(block.timestamp + duration), keccak256("t"), bytes32(++refNonce));
+        escrow.createJob(provider, arbiter, ms, uint64(block.timestamp + duration), keccak256("t"), bytes32(++refNonce));
         ghostFunded += amount;
     }
 
@@ -96,7 +105,12 @@ contract EscrowHandler is Test {
     function _settle(uint256 seed, uint256 whoSeed, uint8 kind, bool pay) internal {
         uint256 id = seed % 2 == 0 ? _pickOpen(seed / 2) : _pick(seed / 2);
         if (id == 0) return;
-        uint256 amount = escrow.getJob(id).amount;
+        AgentEscrow.Job memory before = escrow.getJob(id);
+        uint256 amount = before.amount - before.released; // what a ruling or refund moves
+        if (kind == 0 && before.status == AgentEscrow.Status.Delivered) {
+            (uint256[] memory ms,) = escrow.getMilestones(id);
+            amount = ms[before.milestonesPaid]; // an approval moves only the current milestone
+        }
         address intended = kind == 1 ? arbiter : kind == 3 ? provider : buyer;
         address caller = _who(whoSeed, intended);
         vm.prank(caller);
@@ -122,7 +136,8 @@ contract EscrowHandler is Test {
             } catch {}
         }
         if (!ok) return;
-        settledCount[id]++;
+        AgentEscrow.Status after_ = escrow.getJob(id).status;
+        if (after_ == AgentEscrow.Status.Paid || after_ == AgentEscrow.Status.Refunded) settledCount[id]++;
         if (pay) {
             (uint256 payout, uint256 fee) = escrow.quote(amount);
             ghostPaidOut += payout;
@@ -165,7 +180,7 @@ contract AgentEscrowInvariantTest is Test {
             if (
                 j.status == AgentEscrow.Status.Funded || j.status == AgentEscrow.Status.Delivered
                     || j.status == AgentEscrow.Status.Disputed
-            ) open += j.amount;
+            ) open += j.amount - j.released;
         }
         assertEq(token.balanceOf(address(escrow)), open);
     }
@@ -186,6 +201,17 @@ contract AgentEscrowInvariantTest is Test {
             token.balanceOf(address(escrow)),
             handler.ghostFunded() - handler.ghostPaidOut() - handler.ghostFees() - handler.ghostRefunded()
         );
+    }
+
+    /// Released never exceeds the total, and milestones advance within bounds.
+    function invariant_milestoneBounds() public view {
+        uint256 n = escrow.nextId();
+        for (uint256 id = 1; id <= n; id++) {
+            AgentEscrow.Job memory j = escrow.getJob(id);
+            assertLe(j.released, j.amount);
+            assertLe(j.milestonesPaid, j.milestoneCount);
+            if (j.status == AgentEscrow.Status.Paid) assertEq(j.released, j.amount);
+        }
     }
 
     /// Each job settles at most once.

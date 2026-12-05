@@ -196,9 +196,18 @@ export function createRelay(opts: RelayOptions) {
         const signer = await authenticate(req, (ts) => readMessage(network.chainId, escrow, jobId, kind, ts));
         const job = await pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName: 'getJob', args: [jobId] });
         if (job.status === 0) return send(res, 404, { error: 'No such job' });
-        const parties = [job.buyer, job.provider, job.agent, job.arbiter] // v2: each job names its own arbiter.filter((a) => a !== zeroAddress).map((a) => getAddress(a));
+        // v2+: each job names its own arbiter, who may read the job's files too.
+        const parties = [job.buyer, job.provider, job.agent, job.arbiter].filter((a) => a !== zeroAddress).map((a) => getAddress(a));
         if (!parties.includes(signer)) return send(res, 403, { error: 'Signer is not a party to this job' });
-        const hash = (kind === 'terms' ? job.termsHash : job.evidenceHash).toLowerCase();
+        let hash = (kind === 'terms' ? job.termsHash : job.evidenceHash).toLowerCase();
+        // v3 milestones: an earlier milestone's deliverable can be requested by its hash, if that hash is on-chain.
+        const wanted = url.searchParams.get('hash')?.toLowerCase();
+        if (wanted && wanted !== hash) {
+          if (kind !== 'deliverable' || !/^0x[0-9a-f]{64}$/.test(wanted)) return send(res, 404, { error: 'Not recorded on-chain for this job' });
+          const [, evidence] = await pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName: 'getMilestones', args: [jobId] });
+          if (!evidence.some((e) => e.toLowerCase() === wanted)) return send(res, 404, { error: 'Not recorded on-chain for this job' });
+          hash = wanted;
+        }
         if (/^0x0+$/.test(hash)) return send(res, 404, { error: 'Nothing recorded on-chain yet' });
         const file = join(blobs, hash);
         if (!existsSync(file)) return send(res, 404, { error: 'Content not uploaded to this relay' });

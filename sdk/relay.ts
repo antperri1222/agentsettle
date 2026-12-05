@@ -77,7 +77,7 @@ export class RelayClient {
   async getForJob(jobId: bigint, kind: BlobKind, expectedHash: Hex): Promise<string | null> {
     const ts = Math.floor(Date.now() / 1000);
     const signature = await this.sign(readMessage(this.chainId, this.escrow, jobId, kind, ts));
-    const res = await this.request(`${this.url}/v1/jobs/${jobId}/${kind}`, {
+    const res = await this.request(`${this.url}/v1/jobs/${jobId}/${kind}?hash=${expectedHash}`, {
       headers: { 'x-agentsettle-timestamp': String(ts), 'x-agentsettle-signature': signature },
     });
     if (res.status === 404) return null;

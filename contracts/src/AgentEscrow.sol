@@ -13,6 +13,9 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
  *      can see before any work starts (the provider can decline a job by refunding it). The arbiter can never be the
  *      buyer, the buyer's agent or the provider. Agents may only name arbiters their owner has allowlisted.
  *      Trust assumption: a named arbiter that never acts leaves a disputed job frozen (see docs/THREAT_MODEL.md).
+ *      v3: a job can be split into up to MAX_MILESTONES milestones (e.g. 30% draft, 70% final). The provider delivers
+ *      and the buyer approves one milestone at a time, and each approval releases that milestone's amount. A dispute,
+ *      refund or ruling only ever concerns what has not been released yet. A one-milestone job behaves exactly like v2.
  *      Use only a non-fee-on-transfer six-decimal USDC-compatible token.
  *
  *      Two ways to fund a job:
@@ -40,13 +43,16 @@ contract AgentEscrow is ReentrancyGuard {
         address buyer; // funds source, refund destination
         uint64 deadline;
         Status status;
+        uint8 milestoneCount; // packed into the same slot as buyer/deadline/status
+        uint8 milestonesPaid; // index of the current milestone while the job is open
         address provider;
         address agent; // optional delegated key that may act for the buyer (approve / dispute / refundExpired)
         address arbiter; // the only address that can resolve a dispute on this job
-        uint256 amount; // token base units (6 decimals for USDC)
+        uint256 amount; // total, token base units (6 decimals for USDC)
         bytes32 termsHash;
-        bytes32 evidenceHash;
+        bytes32 evidenceHash; // evidence for the most recently delivered milestone
         bytes32 clientRef;
+        uint256 released; // milestone amounts already paid out (provider payout + fee)
     }
 
     /// @notice Owner-defined limits for one agent key. All amounts in token base units.
@@ -59,7 +65,8 @@ contract AgentEscrow is ReentrancyGuard {
 
     uint64 public constant MAX_DURATION = 90 days;
     uint16 public constant MAX_FEE_BPS = 1000; // 10%
-    uint8 public constant VERSION = 2;
+    uint8 public constant VERSION = 3;
+    uint8 public constant MAX_MILESTONES = 10;
 
     IERC20 public immutable usdc;
     address public immutable treasury;
@@ -67,6 +74,9 @@ contract AgentEscrow is ReentrancyGuard {
 
     uint256 public nextId;
     mapping(uint256 => Job) internal _jobs;
+    mapping(uint256 => uint256[]) internal _milestoneAmounts;
+    /// @notice jobId => milestone index => evidence hash delivered for that milestone
+    mapping(uint256 => mapping(uint256 => bytes32)) public milestoneEvidence;
     /// @notice buyer => clientRef => jobId (0 = unused)
     mapping(address => mapping(bytes32 => uint256)) public jobIdByRef;
 
@@ -94,6 +104,7 @@ contract AgentEscrow is ReentrancyGuard {
     error ArbiterNotAllowed();
     error PerJobCapExceeded();
     error DailyCapExceeded();
+    error InvalidMilestones();
 
     event JobCreated(
         uint256 indexed id,
@@ -106,9 +117,17 @@ contract AgentEscrow is ReentrancyGuard {
         bytes32 termsHash,
         bytes32 clientRef
     );
-    event EvidenceSubmitted(uint256 indexed id, bytes32 indexed evidenceHash);
+    /// @notice Emitted right after JobCreated for jobs with two or more milestones (absent for a single payment).
+    event MilestonesSet(uint256 indexed id, uint256[] amounts);
+    event EvidenceSubmitted(uint256 indexed id, bytes32 indexed evidenceHash, uint256 milestone);
+    /// @notice A milestone other than the last was approved and paid; the job stays open for the next one.
+    event MilestoneReleased(
+        uint256 indexed id, uint256 indexed milestone, uint256 providerPayout, uint256 protocolFee, address by
+    );
     event DisputeOpened(uint256 indexed id, address indexed by);
+    /// @notice Final release: the job is Paid. Amounts cover only this release (earlier milestones emitted MilestoneReleased).
     event PaymentReleased(uint256 indexed id, uint256 providerPayout, uint256 protocolFee, address indexed by);
+    /// @notice The unreleased remainder went back to the buyer.
     event JobRefunded(uint256 indexed id, uint256 amount, address indexed by);
     event PolicySet(
         address indexed owner, address indexed agent, uint128 perJobCap, uint128 dailyCap, uint64 expiresAt
@@ -130,6 +149,30 @@ contract AgentEscrow is ReentrancyGuard {
 
     function getJob(uint256 id) external view returns (Job memory) {
         return _jobs[id];
+    }
+
+    /// @notice Milestone amounts and the evidence delivered for each (zero while not yet delivered).
+    function getMilestones(uint256 id) external view returns (uint256[] memory amounts, bytes32[] memory evidence) {
+        Job storage job = _jobs[id];
+        if (job.milestoneCount == 1) {
+            // A single payment stores no list: its one milestone is the job itself.
+            amounts = new uint256[](1);
+            amounts[0] = job.amount;
+            evidence = new bytes32[](1);
+            evidence[0] = job.evidenceHash;
+            return (amounts, evidence);
+        }
+        amounts = _milestoneAmounts[id];
+        evidence = new bytes32[](amounts.length);
+        for (uint256 i; i < amounts.length; ++i) {
+            evidence[i] = milestoneEvidence[id][i];
+        }
+    }
+
+    /// @notice What is still held in escrow for this job (total minus milestones already released).
+    function remaining(uint256 id) public view returns (uint256) {
+        Job storage job = _jobs[id];
+        return job.amount - job.released;
     }
 
     function dayIndex(uint256 timestamp) public pure returns (uint256) {
@@ -173,15 +216,16 @@ contract AgentEscrow is ReentrancyGuard {
 
     // ─────────────────────────── funding ───────────────────────────
 
+    /// @param milestones Amount of each milestone in order; one entry for a single payment. The job total is their sum.
     function createJob(
         address provider,
         address arbiter,
-        uint256 amount,
+        uint256[] calldata milestones,
         uint64 deadline,
         bytes32 termsHash,
         bytes32 clientRef
     ) external nonReentrant returns (uint256 id) {
-        id = _create(msg.sender, address(0), provider, arbiter, amount, deadline, termsHash, clientRef);
+        id = _create(msg.sender, address(0), provider, arbiter, milestones, deadline, termsHash, clientRef);
     }
 
     /// @notice Called by an agent key; funds are pulled from `owner`, who must have set a policy for msg.sender.
@@ -189,11 +233,12 @@ contract AgentEscrow is ReentrancyGuard {
         address owner,
         address provider,
         address arbiter,
-        uint256 amount,
+        uint256[] calldata milestones,
         uint64 deadline,
         bytes32 termsHash,
         bytes32 clientRef
     ) external nonReentrant returns (uint256 id) {
+        uint256 amount = _sum(milestones);
         SpendPolicy memory p = policies[owner][msg.sender];
         if (!p.active || block.timestamp >= p.expiresAt) revert PolicyInactive();
         if (!providerAllowed[owner][msg.sender][provider]) revert ProviderNotAllowed();
@@ -203,7 +248,16 @@ contract AgentEscrow is ReentrancyGuard {
         uint256 spent = spentPerDay[owner][msg.sender][day] + amount;
         if (spent > p.dailyCap) revert DailyCapExceeded();
         spentPerDay[owner][msg.sender][day] = spent;
-        id = _create(owner, msg.sender, provider, arbiter, amount, deadline, termsHash, clientRef);
+        id = _create(owner, msg.sender, provider, arbiter, milestones, deadline, termsHash, clientRef);
+    }
+
+    /// @dev Validates the milestone list (1..MAX_MILESTONES entries, each non-zero) and returns the total.
+    function _sum(uint256[] calldata milestones) internal pure returns (uint256 total) {
+        if (milestones.length == 0 || milestones.length > MAX_MILESTONES) revert InvalidMilestones();
+        for (uint256 i; i < milestones.length; ++i) {
+            if (milestones[i] == 0) revert InvalidAmount();
+            total += milestones[i];
+        }
     }
 
     function _create(
@@ -211,11 +265,12 @@ contract AgentEscrow is ReentrancyGuard {
         address agent,
         address provider,
         address arbiter,
-        uint256 amount,
+        uint256[] calldata milestones,
         uint64 deadline,
         bytes32 termsHash,
         bytes32 clientRef
     ) internal returns (uint256 id) {
+        uint256 amount = _sum(milestones);
         if (provider == address(0) || provider == buyer || provider == agent) {
             revert InvalidAddress();
         }
@@ -229,19 +284,22 @@ contract AgentEscrow is ReentrancyGuard {
         // Effects before the external call; the whole tx reverts if the transfer fails or is short.
         id = ++nextId;
         jobIdByRef[buyer][clientRef] = id;
-        _jobs[id] = Job({
-            buyer: buyer,
-            deadline: deadline,
-            status: Status.Funded,
-            provider: provider,
-            agent: agent,
-            arbiter: arbiter,
-            amount: amount,
-            termsHash: termsHash,
-            evidenceHash: bytes32(0),
-            clientRef: clientRef
-        });
+        // Field by field (not a struct literal) to stay within the EVM stack limit.
+        Job storage job = _jobs[id];
+        job.buyer = buyer;
+        job.deadline = deadline;
+        job.status = Status.Funded;
+        job.provider = provider;
+        job.agent = agent;
+        job.arbiter = arbiter;
+        job.amount = amount;
+        job.termsHash = termsHash;
+        job.clientRef = clientRef;
+        job.milestoneCount = uint8(milestones.length);
+        // A single payment stores no list (saves gas); its one milestone is the job amount.
+        if (milestones.length > 1) _milestoneAmounts[id] = milestones;
         emit JobCreated(id, buyer, provider, agent, arbiter, amount, deadline, termsHash, clientRef);
+        if (milestones.length > 1) emit MilestonesSet(id, milestones);
 
         uint256 beforeBalance = usdc.balanceOf(address(this));
         usdc.safeTransferFrom(buyer, address(this), amount);
@@ -254,26 +312,43 @@ contract AgentEscrow is ReentrancyGuard {
         return msg.sender == job.buyer || (job.agent != address(0) && msg.sender == job.agent);
     }
 
-    /// @notice Provider submits immutable evidence hash; buyer must still approve quality.
+    /// @notice Provider submits immutable evidence for the current milestone; buyer must still approve quality.
     function deliver(uint256 id, bytes32 evidenceHash) external {
         Job storage job = _jobs[id];
         if (msg.sender != job.provider) revert Forbidden();
         if (job.status != Status.Funded) revert InvalidState();
         if (block.timestamp > job.deadline) revert DeadlinePassed();
         if (evidenceHash == bytes32(0)) revert InvalidCommitment();
+        uint256 milestone = job.milestonesPaid;
         job.evidenceHash = evidenceHash;
+        if (job.milestoneCount > 1) milestoneEvidence[id][milestone] = evidenceHash; // single payment: evidenceHash only
         job.status = Status.Delivered;
-        emit EvidenceSubmitted(id, evidenceHash);
+        emit EvidenceSubmitted(id, evidenceHash, milestone);
     }
 
+    /// @notice Approves the delivered milestone and releases its amount. After the last milestone the job is Paid.
     function approve(uint256 id) external nonReentrant {
         Job storage job = _jobs[id];
         if (!_isBuyerSide(job)) revert Forbidden();
         if (job.status != Status.Delivered) revert InvalidState();
-        _pay(id, job);
+        uint256 milestone = job.milestonesPaid;
+        if (milestone + 1 == job.milestoneCount) {
+            _pay(id, job); // last (or only) milestone: release everything still held
+            return;
+        }
+        uint256 amount = _milestoneAmounts[id][milestone];
+        // Effects before interactions: the next milestone opens before any tokens move.
+        job.released += amount;
+        job.milestonesPaid = uint8(milestone + 1);
+        job.status = Status.Funded;
+        (uint256 payout, uint256 fee) = quote(amount);
+        emit MilestoneReleased(id, milestone, payout, fee, msg.sender);
+        usdc.safeTransfer(job.provider, payout);
+        if (fee != 0) usdc.safeTransfer(treasury, fee);
     }
 
-    /// @notice A party can dispute a funded or delivered job; only the job's named arbiter decides.
+    /// @notice A party can dispute a funded or delivered job; only the job's named arbiter decides, and only about
+    ///         the unreleased remainder (milestones already approved stay paid).
     function dispute(uint256 id) external {
         Job storage job = _jobs[id];
         if (!_isBuyerSide(job) && msg.sender != job.provider) revert Forbidden();
@@ -290,7 +365,7 @@ contract AgentEscrow is ReentrancyGuard {
         else _refund(id, job);
     }
 
-    /// @notice Buyer side can reclaim funds when the provider did not deliver before the deadline.
+    /// @notice Buyer side can reclaim the unreleased remainder when the provider did not deliver before the deadline.
     function refundExpired(uint256 id) external nonReentrant {
         Job storage job = _jobs[id];
         if (!_isBuyerSide(job)) revert Forbidden();
@@ -299,7 +374,7 @@ contract AgentEscrow is ReentrancyGuard {
         _refund(id, job);
     }
 
-    /// @notice Provider may voluntarily refund an open job (including after delivery).
+    /// @notice Provider may voluntarily refund the unreleased remainder of an open job (including after delivery).
     function providerRefund(uint256 id) external nonReentrant {
         Job storage job = _jobs[id];
         if (msg.sender != job.provider) revert Forbidden();
@@ -307,17 +382,23 @@ contract AgentEscrow is ReentrancyGuard {
         _refund(id, job);
     }
 
+    /// @dev Releases everything still held (the final milestone, or all remaining milestones on a ruling).
     function _pay(uint256 id, Job storage job) internal {
+        uint256 amount = job.amount - job.released;
         job.status = Status.Paid; // effects before interactions
-        (uint256 payout, uint256 fee) = quote(job.amount);
+        job.released = job.amount;
+        job.milestonesPaid = job.milestoneCount;
+        (uint256 payout, uint256 fee) = quote(amount);
         emit PaymentReleased(id, payout, fee, msg.sender);
         usdc.safeTransfer(job.provider, payout);
         if (fee != 0) usdc.safeTransfer(treasury, fee);
     }
 
+    /// @dev Returns everything still held to the buyer. Milestones already released stay with the provider.
     function _refund(uint256 id, Job storage job) internal {
+        uint256 amount = job.amount - job.released;
         job.status = Status.Refunded;
-        emit JobRefunded(id, job.amount, msg.sender);
-        usdc.safeTransfer(job.buyer, job.amount);
+        emit JobRefunded(id, amount, msg.sender);
+        usdc.safeTransfer(job.buyer, amount);
     }
 }

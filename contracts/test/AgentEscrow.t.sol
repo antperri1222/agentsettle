@@ -98,9 +98,26 @@ contract AgentEscrowTest is Test {
         return keccak256(abi.encode("ref", ++refCounter));
     }
 
+    function _m(uint256 a) internal pure returns (uint256[] memory r) {
+        r = new uint256[](1);
+        r[0] = a;
+    }
+
+    function _m2(uint256 a, uint256 b) internal pure returns (uint256[] memory r) {
+        r = new uint256[](2);
+        r[0] = a;
+        r[1] = b;
+    }
+
+    /// 30% / 70% split of FIVE_USDC: 1.5 then 3.5 USDC.
+    function _fundSplit() internal returns (uint256) {
+        vm.prank(buyer);
+        return escrow.createJob(provider, arbiter, _m2(1_500_000, 3_500_000), uint64(block.timestamp + 1 days), TERMS, _ref());
+    }
+
     function _fund() internal returns (uint256) {
         vm.prank(buyer);
-        return escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        return escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function _delivered() internal returns (uint256 id) {
@@ -344,21 +361,21 @@ contract AgentEscrowTest is Test {
         uint64 dl = uint64(block.timestamp + 1 days);
         vm.startPrank(buyer);
         vm.expectRevert(AgentEscrow.InvalidAmount.selector);
-        escrow.createJob(provider, arbiter, 0, dl, TERMS, _ref());
+        escrow.createJob(provider, arbiter, _m(0), dl, TERMS, _ref());
         vm.expectRevert(AgentEscrow.InvalidCommitment.selector);
-        escrow.createJob(provider, arbiter, FIVE_USDC, dl, bytes32(0), _ref());
+        escrow.createJob(provider, arbiter, _m(FIVE_USDC), dl, bytes32(0), _ref());
         vm.expectRevert(AgentEscrow.InvalidCommitment.selector);
-        escrow.createJob(provider, arbiter, FIVE_USDC, dl, TERMS, bytes32(0));
+        escrow.createJob(provider, arbiter, _m(FIVE_USDC), dl, TERMS, bytes32(0));
         vm.expectRevert(AgentEscrow.InvalidAddress.selector);
-        escrow.createJob(address(0), arbiter, FIVE_USDC, dl, TERMS, _ref());
+        escrow.createJob(address(0), arbiter, _m(FIVE_USDC), dl, TERMS, _ref());
         vm.expectRevert(AgentEscrow.InvalidAddress.selector);
-        escrow.createJob(buyer, arbiter, FIVE_USDC, dl, TERMS, _ref());
+        escrow.createJob(buyer, arbiter, _m(FIVE_USDC), dl, TERMS, _ref());
         vm.expectRevert(AgentEscrow.InvalidAddress.selector);
-        escrow.createJob(arbiter, arbiter, FIVE_USDC, dl, TERMS, _ref());
+        escrow.createJob(arbiter, arbiter, _m(FIVE_USDC), dl, TERMS, _ref());
         vm.expectRevert(AgentEscrow.InvalidDeadline.selector);
-        escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp), TERMS, _ref());
+        escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp), TERMS, _ref());
         vm.expectRevert(AgentEscrow.InvalidDeadline.selector);
-        escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 91 days), TERMS, _ref());
+        escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 91 days), TERMS, _ref());
         vm.stopPrank();
     }
 
@@ -367,7 +384,7 @@ contract AgentEscrowTest is Test {
         vm.startPrank(arbiter);
         token.approve(address(escrow), FIVE_USDC);
         vm.expectRevert(AgentEscrow.InvalidAddress.selector);
-        escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
         vm.stopPrank();
     }
 
@@ -383,7 +400,7 @@ contract AgentEscrowTest is Test {
         token.mint(poor, FIVE_USDC);
         vm.prank(poor);
         vm.expectRevert(); // ERC20InsufficientAllowance
-        escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
         assertEq(escrow.nextId(), 0);
     }
 
@@ -392,9 +409,9 @@ contract AgentEscrowTest is Test {
     function testDuplicateClientRefRejected() public {
         bytes32 ref = keccak256("retry-me");
         vm.startPrank(buyer);
-        uint256 id = escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, ref);
+        uint256 id = escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, ref);
         vm.expectRevert(AgentEscrow.DuplicateClientRef.selector);
-        escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, ref);
+        escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, ref);
         vm.stopPrank();
         assertEq(escrow.jobIdByRef(buyer, ref), id);
         assertEq(token.balanceOf(address(escrow)), FIVE_USDC); // only funded once
@@ -407,9 +424,9 @@ contract AgentEscrowTest is Test {
         vm.prank(other);
         token.approve(address(escrow), FIVE_USDC);
         vm.prank(buyer);
-        escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, ref);
+        escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, ref);
         vm.prank(other); // another buyer cannot be griefed by front-running the same ref
-        escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, ref);
+        escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, ref);
     }
 
     // ─────────────── adversarial tokens ───────────────
@@ -421,7 +438,7 @@ contract AgentEscrowTest is Test {
         vm.startPrank(buyer);
         fot.approve(address(e), type(uint256).max);
         vm.expectRevert(AgentEscrow.FeeOnTransferNotSupported.selector);
-        e.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        e.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
         vm.stopPrank();
     }
 
@@ -431,7 +448,7 @@ contract AgentEscrowTest is Test {
         rt.mint(buyer, START);
         vm.startPrank(buyer);
         rt.approve(address(e), type(uint256).max);
-        id = e.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        id = e.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
         vm.stopPrank();
         vm.prank(provider);
         e.deliver(id, EVIDENCE);
@@ -469,7 +486,7 @@ contract AgentEscrowTest is Test {
 
     function _agentCreate(uint256 amount) internal returns (uint256) {
         vm.prank(agent);
-        return escrow.createJobAsAgent(buyer, provider, arbiter, amount, uint64(block.timestamp + 1 days), TERMS, _ref());
+        return escrow.createJobAsAgent(buyer, provider, arbiter, _m(amount), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function testAgentHappyPathFundsFromOwner() public {
@@ -499,14 +516,14 @@ contract AgentEscrowTest is Test {
     function testAgentWithoutPolicyRejected() public {
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.PolicyInactive.selector);
-        escrow.createJobAsAgent(buyer, provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function testAgentPerJobCap() public {
         _grant(10_000_000, 25_000_000);
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.PerJobCapExceeded.selector);
-        escrow.createJobAsAgent(buyer, provider, arbiter, 10_000_001, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, provider, arbiter, _m(10_000_001), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function testAgentDailyCapAndRollover() public {
@@ -515,7 +532,7 @@ contract AgentEscrowTest is Test {
         _agentCreate(10_000_000);
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.DailyCapExceeded.selector);
-        escrow.createJobAsAgent(buyer, provider, arbiter, 5_000_001, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, provider, arbiter, _m(5_000_001), uint64(block.timestamp + 1 days), TERMS, _ref());
         _agentCreate(5_000_000); // exactly at cap is fine
         vm.warp(block.timestamp + 1 days);
         _agentCreate(10_000_000); // new day, new budget
@@ -528,7 +545,7 @@ contract AgentEscrowTest is Test {
         escrow.providerRefund(id);
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.DailyCapExceeded.selector);
-        escrow.createJobAsAgent(buyer, provider, arbiter, 1, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, provider, arbiter, _m(1), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function testAgentAllowlistEnforced() public {
@@ -536,7 +553,7 @@ contract AgentEscrowTest is Test {
         address rogue = makeAddr("rogue");
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.ProviderNotAllowed.selector);
-        escrow.createJobAsAgent(buyer, rogue, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, rogue, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function testAgentCannotPayItself() public {
@@ -545,7 +562,7 @@ contract AgentEscrowTest is Test {
         escrow.setProviderAllowed(agent, agent, true);
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.InvalidAddress.selector);
-        escrow.createJobAsAgent(buyer, agent, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, agent, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function testPolicyRevocationAndExpiry() public {
@@ -555,13 +572,13 @@ contract AgentEscrowTest is Test {
         escrow.revokePolicy(agent);
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.PolicyInactive.selector);
-        escrow.createJobAsAgent(buyer, provider, arbiter, 1, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, provider, arbiter, _m(1), uint64(block.timestamp + 1 days), TERMS, _ref());
 
         _grant(10_000_000, 25_000_000);
         vm.warp(block.timestamp + 30 days);
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.PolicyInactive.selector);
-        escrow.createJobAsAgent(buyer, provider, arbiter, 1, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, provider, arbiter, _m(1), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function testPolicyIsPerOwner() public {
@@ -573,7 +590,7 @@ contract AgentEscrowTest is Test {
         token.approve(address(escrow), type(uint256).max);
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.PolicyInactive.selector);
-        escrow.createJobAsAgent(victim, provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(victim, provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function testAgentOfOneJobCannotActOnAnother() public {
@@ -613,7 +630,7 @@ contract AgentEscrowTest is Test {
     function testFuzzSettlementConservesBalances(uint256 amount, bool viaDispute, bool pay) public {
         amount = bound(amount, 1, START);
         vm.prank(buyer);
-        uint256 id = escrow.createJob(provider, arbiter, amount, uint64(block.timestamp + 1 days), TERMS, _ref());
+        uint256 id = escrow.createJob(provider, arbiter, _m(amount), uint64(block.timestamp + 1 days), TERMS, _ref());
         vm.prank(provider);
         escrow.deliver(id, EVIDENCE);
         if (viaDispute) {
@@ -660,7 +677,7 @@ contract AgentEscrowTest is Test {
         for (uint256 i; i < amounts.length; i++) {
             uint256 a = bound(amounts[i], 1, 10_000_000);
             vm.prank(agent);
-            try escrow.createJobAsAgent(buyer, provider, arbiter, a, uint64(block.timestamp + 1 days), TERMS, _ref()) {
+            try escrow.createJobAsAgent(buyer, provider, arbiter, _m(a), uint64(block.timestamp + 1 days), TERMS, _ref()) {
                 spent += a;
             } catch {}
         }
@@ -678,9 +695,9 @@ contract AgentEscrowTest is Test {
         vm.expectEmit(true, true, true, true);
         emit AgentEscrow.JobCreated(1, buyer, provider, address(0), arbiter, FIVE_USDC, dl, TERMS, ref);
         vm.prank(buyer);
-        uint256 id = escrow.createJob(provider, arbiter, FIVE_USDC, dl, TERMS, ref);
+        uint256 id = escrow.createJob(provider, arbiter, _m(FIVE_USDC), dl, TERMS, ref);
         assertEq(escrow.getJob(id).arbiter, arbiter);
-        assertEq(escrow.VERSION(), 2);
+        assertEq(escrow.VERSION(), 3);
     }
 
     function testArbiterMustBeAThirdParty() public {
@@ -688,11 +705,11 @@ contract AgentEscrowTest is Test {
         token.approve(address(escrow), FIVE_USDC);
         uint64 dl = uint64(block.timestamp + 1 days);
         vm.expectRevert(AgentEscrow.InvalidAddress.selector);
-        escrow.createJob(provider, address(0), FIVE_USDC, dl, TERMS, _ref());
+        escrow.createJob(provider, address(0), _m(FIVE_USDC), dl, TERMS, _ref());
         vm.expectRevert(AgentEscrow.InvalidAddress.selector);
-        escrow.createJob(provider, buyer, FIVE_USDC, dl, TERMS, _ref());
+        escrow.createJob(provider, buyer, _m(FIVE_USDC), dl, TERMS, _ref());
         vm.expectRevert(AgentEscrow.InvalidAddress.selector);
-        escrow.createJob(provider, provider, FIVE_USDC, dl, TERMS, _ref());
+        escrow.createJob(provider, provider, _m(FIVE_USDC), dl, TERMS, _ref());
         vm.stopPrank();
     }
 
@@ -700,8 +717,8 @@ contract AgentEscrowTest is Test {
         address otherArbiter = makeAddr("otherArbiter");
         vm.startPrank(buyer);
         token.approve(address(escrow), 2 * FIVE_USDC);
-        uint256 a = escrow.createJob(provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
-        uint256 b = escrow.createJob(provider, otherArbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        uint256 a = escrow.createJob(provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
+        uint256 b = escrow.createJob(provider, otherArbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
         escrow.dispute(a);
         escrow.dispute(b);
         vm.stopPrank();
@@ -732,13 +749,13 @@ contract AgentEscrowTest is Test {
         address friendly = makeAddr("friendlyArbiter");
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.ArbiterNotAllowed.selector);
-        escrow.createJobAsAgent(buyer, provider, friendly, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, provider, friendly, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
 
         vm.prank(buyer);
         escrow.setArbiterAllowed(agent, arbiter, false);
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.ArbiterNotAllowed.selector);
-        escrow.createJobAsAgent(buyer, provider, arbiter, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, provider, arbiter, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
     }
 
     function testAgentCannotBeItsOwnArbiter() public {
@@ -760,6 +777,181 @@ contract AgentEscrowTest is Test {
         escrow.setArbiterAllowed(agent, provider, true);
         vm.prank(agent);
         vm.expectRevert(AgentEscrow.InvalidAddress.selector);
-        escrow.createJobAsAgent(buyer, provider, provider, FIVE_USDC, uint64(block.timestamp + 1 days), TERMS, _ref());
+        escrow.createJobAsAgent(buyer, provider, provider, _m(FIVE_USDC), uint64(block.timestamp + 1 days), TERMS, _ref());
+    }
+
+    // ─────────────── v3: milestones ───────────────
+
+    function testMilestonesReleaseOneAtATime() public {
+        uint256 id = _fundSplit();
+        assertEq(escrow.getJob(id).amount, FIVE_USDC);
+        assertEq(escrow.getJob(id).milestoneCount, 2);
+
+        vm.prank(provider);
+        escrow.deliver(id, keccak256("draft"));
+        vm.expectEmit(true, true, false, true);
+        emit AgentEscrow.MilestoneReleased(id, 0, 1_492_500, 7_500, buyer);
+        vm.prank(buyer);
+        escrow.approve(id);
+
+        AgentEscrow.Job memory j = escrow.getJob(id);
+        assertEq(uint8(j.status), uint8(AgentEscrow.Status.Funded), "job reopens for the next milestone");
+        assertEq(j.milestonesPaid, 1);
+        assertEq(j.released, 1_500_000);
+        assertEq(escrow.remaining(id), 3_500_000);
+        assertEq(token.balanceOf(provider), 1_492_500);
+        assertEq(token.balanceOf(address(escrow)), 3_500_000);
+
+        vm.prank(provider);
+        escrow.deliver(id, keccak256("final"));
+        vm.expectEmit(true, false, true, true);
+        emit AgentEscrow.PaymentReleased(id, 3_482_500, 17_500, buyer);
+        vm.prank(buyer);
+        escrow.approve(id);
+
+        assertEq(uint8(_status(id)), uint8(AgentEscrow.Status.Paid));
+        assertEq(token.balanceOf(provider), 4_975_000, "same total as a single 5 USDC payment");
+        assertEq(token.balanceOf(treasury), 25_000);
+        assertEq(token.balanceOf(address(escrow)), 0);
+        (uint256[] memory amounts, bytes32[] memory evidence) = escrow.getMilestones(id);
+        assertEq(amounts.length, 2);
+        assertEq(evidence[0], keccak256("draft"));
+        assertEq(evidence[1], keccak256("final"));
+    }
+
+    function testCannotApproveNextMilestoneBeforeItIsDelivered() public {
+        uint256 id = _fundSplit();
+        vm.prank(provider);
+        escrow.deliver(id, keccak256("draft"));
+        vm.prank(buyer);
+        escrow.approve(id);
+        vm.prank(buyer);
+        vm.expectRevert(AgentEscrow.InvalidState.selector);
+        escrow.approve(id);
+    }
+
+    function testDisputeAfterFirstMilestoneOnlyConcernsTheRemainder() public {
+        uint256 id = _fundSplit();
+        vm.prank(provider);
+        escrow.deliver(id, keccak256("draft"));
+        vm.prank(buyer);
+        escrow.approve(id);
+        vm.prank(provider);
+        escrow.deliver(id, keccak256("bad final"));
+        vm.prank(buyer);
+        escrow.dispute(id);
+
+        uint256 buyerBefore = token.balanceOf(buyer);
+        vm.prank(arbiter);
+        escrow.resolve(id, false);
+        assertEq(token.balanceOf(buyer) - buyerBefore, 3_500_000, "only the unreleased 70% comes back");
+        assertEq(token.balanceOf(provider), 1_492_500, "the approved draft stays paid");
+        assertEq(token.balanceOf(address(escrow)), 0);
+        assertEq(uint8(_status(id)), uint8(AgentEscrow.Status.Refunded));
+    }
+
+    function testRulingForProviderPaysEveryRemainingMilestone() public {
+        vm.prank(buyer);
+        uint256[] memory ms = new uint256[](3);
+        ms[0] = 1_000_000;
+        ms[1] = 1_000_000;
+        ms[2] = 3_000_000;
+        uint256 id = escrow.createJob(provider, arbiter, ms, uint64(block.timestamp + 1 days), TERMS, _ref());
+        vm.prank(provider);
+        escrow.deliver(id, keccak256("m0"));
+        vm.prank(buyer);
+        escrow.approve(id);
+        vm.prank(provider);
+        escrow.dispute(id); // buyer went quiet before milestone 2 was even delivered
+        vm.prank(arbiter);
+        escrow.resolve(id, true);
+        assertEq(token.balanceOf(provider), 4_975_000);
+        assertEq(token.balanceOf(treasury), 25_000);
+        AgentEscrow.Job memory j = escrow.getJob(id);
+        assertEq(j.released, j.amount);
+        assertEq(j.milestonesPaid, 3);
+    }
+
+    function testExpiredAndProviderRefundsReturnOnlyTheRemainder() public {
+        uint256 a = _fundSplit();
+        vm.prank(provider);
+        escrow.deliver(a, keccak256("draft"));
+        vm.prank(buyer);
+        escrow.approve(a);
+        vm.warp(block.timestamp + 1 days + 1);
+        uint256 before = token.balanceOf(buyer);
+        vm.prank(buyer);
+        escrow.refundExpired(a);
+        assertEq(token.balanceOf(buyer) - before, 3_500_000);
+
+        uint256 b = _fundSplit();
+        vm.prank(provider);
+        escrow.deliver(b, keccak256("draft"));
+        vm.prank(buyer);
+        escrow.approve(b);
+        before = token.balanceOf(buyer);
+        vm.prank(provider);
+        escrow.providerRefund(b);
+        assertEq(token.balanceOf(buyer) - before, 3_500_000);
+        assertEq(token.balanceOf(address(escrow)), 0);
+    }
+
+    function testMilestoneListIsValidated() public {
+        vm.startPrank(buyer);
+        uint64 dl = uint64(block.timestamp + 1 days);
+        vm.expectRevert(AgentEscrow.InvalidMilestones.selector);
+        escrow.createJob(provider, arbiter, new uint256[](0), dl, TERMS, _ref());
+        uint256[] memory eleven = new uint256[](11);
+        for (uint256 i; i < 11; ++i) eleven[i] = 1;
+        vm.expectRevert(AgentEscrow.InvalidMilestones.selector);
+        escrow.createJob(provider, arbiter, eleven, dl, TERMS, _ref());
+        vm.expectRevert(AgentEscrow.InvalidAmount.selector);
+        escrow.createJob(provider, arbiter, _m2(1_000_000, 0), dl, TERMS, _ref());
+        vm.stopPrank();
+    }
+
+    function testAgentCapsApplyToTheJobTotal() public {
+        _grant(5_000_000, 25_000_000); // per-job cap 5 USDC
+        vm.prank(agent);
+        vm.expectRevert(AgentEscrow.PerJobCapExceeded.selector);
+        escrow.createJobAsAgent(buyer, provider, arbiter, _m2(3_000_000, 3_000_000), uint64(block.timestamp + 1 days), TERMS, _ref());
+        vm.prank(agent);
+        uint256 id = escrow.createJobAsAgent(buyer, provider, arbiter, _m2(2_000_000, 3_000_000), uint64(block.timestamp + 1 days), TERMS, _ref());
+        assertEq(escrow.spentPerDay(buyer, agent, escrow.dayIndex(block.timestamp)), 5_000_000);
+        // the agent can approve milestones on the owner's behalf, like any approval
+        vm.prank(provider);
+        escrow.deliver(id, keccak256("m0"));
+        vm.prank(agent);
+        escrow.approve(id);
+        assertEq(escrow.getJob(id).milestonesPaid, 1);
+    }
+
+    function testFuzzMilestoneSplitsConserveValue(uint256 a, uint256 b, uint256 c, uint8 approvals) public {
+        a = bound(a, 1, 10_000_000);
+        b = bound(b, 1, 10_000_000);
+        c = bound(c, 1, 10_000_000);
+        uint256[] memory ms = new uint256[](3);
+        ms[0] = a;
+        ms[1] = b;
+        ms[2] = c;
+        vm.prank(buyer);
+        uint256 id = escrow.createJob(provider, arbiter, ms, uint64(block.timestamp + 1 days), TERMS, _ref());
+        uint256 n = bound(approvals, 0, 3);
+        uint256 expectedFees;
+        for (uint256 i; i < n; ++i) {
+            vm.prank(provider);
+            escrow.deliver(id, keccak256(abi.encode(i)));
+            vm.prank(buyer);
+            escrow.approve(id);
+            (, uint256 fee) = escrow.quote(ms[i]);
+            expectedFees += fee;
+        }
+        if (n < 3) {
+            vm.prank(provider);
+            escrow.providerRefund(id);
+        }
+        assertEq(token.balanceOf(treasury), expectedFees);
+        assertEq(token.balanceOf(address(escrow)), 0);
+        assertEq(token.balanceOf(buyer) + token.balanceOf(provider) + token.balanceOf(treasury), START);
     }
 }

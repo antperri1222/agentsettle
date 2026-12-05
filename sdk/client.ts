@@ -54,9 +54,19 @@ export interface Job {
   deadline: bigint;
   status: JobStatus;
   termsHash: Hex;
+  /** Evidence for the most recently delivered milestone. */
   evidenceHash: Hex | null;
   clientRef: Hex;
+  /** Amount already paid out through approved milestones (provider payout + fee). */
+  released: bigint;
+  /** What the escrow still holds for this job. */
+  remaining: bigint;
+  milestoneCount: number;
+  /** Milestones approved so far; while the job is open this is also the index of the current milestone. */
+  milestonesPaid: number;
 }
+
+export interface Milestone { index: number; amount: bigint; evidenceHash: Hex | null; released: boolean }
 
 export class AgentSettleError extends Error {
   code: string;
@@ -193,7 +203,23 @@ export class AgentSettleClient {
       termsHash: j.termsHash,
       evidenceHash: /^0x0+$/.test(j.evidenceHash) ? null : j.evidenceHash,
       clientRef: j.clientRef,
+      released: j.released,
+      remaining: j.amount - j.released,
+      milestoneCount: Number(j.milestoneCount),
+      milestonesPaid: Number(j.milestonesPaid),
     };
+  }
+
+  /** Each milestone's amount, delivered evidence (if any) and whether it has been paid out. */
+  async getMilestones(id: bigint): Promise<Milestone[]> {
+    const [[amounts, evidence], job] = await Promise.all([
+      this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'getMilestones', args: [id] }),
+      this.getJob(id),
+    ]);
+    return amounts.map((amount, i) => ({
+      index: i, amount, evidenceHash: /^0x0+$/.test(evidence[i]) ? null : evidence[i],
+      released: job.status === 'Paid' ? true : i < job.milestonesPaid,
+    }));
   }
 
   async quote(amount: bigint): Promise<{ providerPayout: bigint; protocolFee: bigint }> {
@@ -299,7 +325,11 @@ export class AgentSettleClient {
    */
   async createJob(p: {
     provider: Address; arbiter: Address; amount: bigint; deadline: bigint; termsHash: Hex; idempotencyKey: string; owner?: Address;
+    /** Optional split into milestones (in order); must sum to `amount`. Omit for a single payment. */
+    milestones?: bigint[];
   }): Promise<{ jobId: bigint; reused: boolean; receipt: TxReceipt | null }> {
+    const milestones = p.milestones?.length ? p.milestones : [p.amount];
+    if (milestones.reduce((a, b) => a + b, 0n) !== p.amount) throw new AgentSettleError('InvalidMilestones', 'Milestone amounts must add up to the job amount');
     const clientRef = clientRefFromKey(p.idempotencyKey);
     const buyer = p.owner ?? this.account;
     const existing = await this.jobIdByRef(buyer, clientRef);
@@ -310,8 +340,8 @@ export class AgentSettleClient {
       return { jobId: existing, reused: true, receipt: null };
     }
     const receipt = p.owner
-      ? await this.send('createJobAsAgent', this.escrow, agentEscrowAbi, 'createJobAsAgent', [p.owner, p.provider, p.arbiter, p.amount, p.deadline, p.termsHash, clientRef])
-      : await this.send('createJob', this.escrow, agentEscrowAbi, 'createJob', [p.provider, p.arbiter, p.amount, p.deadline, p.termsHash, clientRef]);
+      ? await this.send('createJobAsAgent', this.escrow, agentEscrowAbi, 'createJobAsAgent', [p.owner, p.provider, p.arbiter, milestones, p.deadline, p.termsHash, clientRef])
+      : await this.send('createJob', this.escrow, agentEscrowAbi, 'createJob', [p.provider, p.arbiter, milestones, p.deadline, p.termsHash, clientRef]);
     const r = await this.publicClient.getTransactionReceipt({ hash: receipt.hash });
     for (const log of r.logs) {
       if (getAddress(log.address) !== this.escrow) continue;

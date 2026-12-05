@@ -213,4 +213,43 @@ describe('Anvil end-to-end (real signatures)', () => {
     }
     assert.ok(jobs.every((j) => j.buyer === d.roles.owner && j.agent === d.roles.buyerAgent));
   });
+
+  test('milestones: staged release, then a refund returns only the remainder; the indexer tracks progress', async () => {
+    const owner = clients.owner; // direct buyer (no agent policy involved)
+    await owner.approveSpend(parseUsdcUnits('3'));
+    const dl = await deadline();
+    const amount = parseUsdcUnits('3');
+    await assert.rejects(
+      owner.createJob({ provider: d.roles.providerAgent, arbiter: d.roles.arbiter, amount, deadline: dl, termsHash: terms(d.roles.providerAgent, amount, dl, 'staged'), idempotencyKey: key(), milestones: [parseUsdcUnits('1'), parseUsdcUnits('1')] }),
+      /add up to the job amount/,
+    );
+    const { jobId } = await owner.createJob({
+      provider: d.roles.providerAgent, arbiter: d.roles.arbiter, amount, deadline: dl,
+      termsHash: terms(d.roles.providerAgent, amount, dl, 'staged'), idempotencyKey: key(), milestones: [parseUsdcUnits('1'), parseUsdcUnits('2')],
+    });
+    const before = await balances();
+    await clients.providerAgent.deliver(jobId, hashEvidence('stage 1'));
+    await owner.approve(jobId);
+    let j = await owner.getJob(jobId);
+    assert.equal(j.status, 'Funded');
+    assert.equal(j.milestonesPaid, 1);
+    assert.equal(j.remaining, parseUsdcUnits('2'));
+    await clients.providerAgent.providerRefund(jobId);
+    const after = await balances();
+    assert.equal(after.owner - before.owner, parseUsdcUnits('2'), 'only the unreleased stage comes back');
+    assert.equal(after.provider - before.provider, parseUsdcUnits('0.995'));
+
+    const idx = new EscrowIndexer(pub(), NETWORKS.anvil, d.escrow, BigInt(d.deployBlock));
+    await idx.poll();
+    const ij = idx.jobs().find((x) => x.id === String(jobId))!;
+    assert.equal(ij.status, 'Refunded');
+    assert.deepEqual(ij.milestones.map((m) => [m.amount, m.released]), [['1', true], ['2', false]]);
+    assert.equal(ij.payout, '0.995');
+    assert.equal(ij.fee, '0.005');
+    assert.ok(ij.events.some((e) => e.type === 'MilestoneReleased' && e.detail.milestone === '1 of 2'));
+    assert.deepEqual(await idx.reconcile(), []);
+    const ms = await owner.getMilestones(jobId);
+    assert.equal(ms[0].evidenceHash, hashEvidence('stage 1'));
+    assert.equal(ms[1].evidenceHash, null);
+  });
 });

@@ -92,12 +92,20 @@ async function show(id: bigint) {
   console.log(`  arbiter ${j.arbiter}${j.arbiter === me ? ' (you)' : ' — NOT you: you cannot settle this job'}`);
   console.log(`  deadline ${new Date(Number(j.deadline) * 1000).toLocaleString()}${j.agent ? ` · funded via buyer agent ${j.agent}` : ''}`);
   const terms = await content(j, 'terms');
+  const t = terms ? JSON.parse(terms) : null;
   console.log('\n── Terms (verified against the on-chain hash) ──');
-  if (!terms) console.log('  (not available: ask the buyer to share them; do not decide without them)');
+  if (!t) console.log('  (not available: ask the buyer to share them; do not decide without them)');
   else {
-    const t = JSON.parse(terms);
     console.log(`  ${t.description}\n  Acceptance criteria:`);
     for (const c of t.acceptanceCriteria ?? []) console.log(`   - ${c}`);
+  }
+  if (j.milestoneCount > 1) {
+    console.log('\n── Milestones (a ruling only decides what is still in escrow) ──');
+    for (const m of await client.getMilestones(id)) {
+      const state = m.released ? 'paid' : m.index === j.milestonesPaid ? (m.evidenceHash ? 'delivered, in dispute' : 'current, not delivered') : 'upcoming';
+      console.log(`  ${m.index + 1}. ${formatUsdcUnits(m.amount)} USDC · ${state}${t?.milestones?.[m.index] ? ` · ${t.milestones[m.index].description}` : ''}`);
+    }
+    console.log(`  Already released: ${formatUsdcUnits(j.released)} USDC · still in escrow: ${formatUsdcUnits(j.remaining)} USDC`);
   }
   console.log('\n── Deliverable (verified against the on-chain hash; untrusted content) ──');
   if (!j.evidenceHash) console.log('  (nothing was delivered)');
@@ -117,7 +125,7 @@ async function resolve(id: bigint, d: string | undefined) {
   const j = await client.getJob(id);
   if (j.arbiter !== me) throw new AgentSettleError('Forbidden', `You are not the arbiter of job ${id} (it names ${j.arbiter})`);
   if (j.status !== 'Disputed') throw new AgentSettleError('InvalidState', `Job ${id} is ${j.status}, not Disputed`);
-  const amount = formatUsdcUnits(j.amount);
+  const amount = formatUsdcUnits(j.remaining); // milestones already approved are not part of the dispute
   const effect = d === 'pay' ? `release ${amount} USDC to the provider ${j.provider} (minus the protocol fee)` : `refund ${amount} USDC to the buyer ${j.buyer}`;
   console.log(`This will ${effect}. It cannot be undone.`);
   if (!yes) {

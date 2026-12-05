@@ -11,7 +11,7 @@ import {AgentEscrow} from "../src/AgentEscrow.sol";
  * Preconditions (see docs/RUNBOOK.md):
  *   CONFIRM_TESTNET_DEPLOY=base-sepolia   explicit, typed authorization
  *   TREASURY_ADDRESS                      non-zero, not the deployer
- * v2 has no deployment-wide arbiter: each job names its own (see AgentEscrow).
+ * Since v2 there is no deployment-wide arbiter: each job names its own. v3 adds milestones (see AgentEscrow).
  *   FEE_BPS (optional, default 50)
  * Signer: a Foundry keystore account (`--account`), never a raw private key in env or prompts.
  *

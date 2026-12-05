@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { decodeEventLog, getAddress, type Address, type Hex, type PublicClient } from 'viem';
 import { agentEscrowAbi } from './artifacts.ts';
 import { explorerTx, type NetworkConfig } from './networks.ts';
-import { formatUsdcUnits } from './terms.ts';
+import { formatUsdcUnits, parseUsdcUnits } from './terms.ts';
 import type { JobStatus } from './client.ts';
 
 /**
@@ -45,9 +45,15 @@ export interface IndexedJob {
   status: JobStatus;
   /** True once the terminal (Paid/Refunded) event has reached the confirmation threshold. */
   settled: boolean;
+  /** Total paid to the provider so far (all released milestones), or null if nothing was released. */
   payout: string | null;
   fee: string | null;
   totalGasCostWei: string;
+  /** Milestone amounts in order (one entry for a single payment) and how far the job has progressed. */
+  milestones: { amount: string; evidenceHash: Hex | null; released: boolean }[];
+  milestonesPaid: number;
+  /** Amount still held in escrow. */
+  remaining: string;
   events: IndexedEvent[];
 }
 
@@ -275,6 +281,13 @@ export class EscrowIndexer {
 
   jobs(): IndexedJob[] {
     const map = new Map<string, IndexedJob>();
+    // Payout/fee are running totals across released milestones; remaining = amount - released.
+    const addRelease = (job: IndexedJob, payout: bigint, fee: bigint) => {
+      const units = (v: string | null) => (v === null ? 0n : parseUsdcUnits(v));
+      job.payout = formatUsdcUnits(units(job.payout) + payout);
+      job.fee = formatUsdcUnits(units(job.fee) + fee);
+      job.remaining = formatUsdcUnits(BigInt(job.amountUnits) - parseUsdcUnits(job.payout) - parseUsdcUnits(job.fee));
+    };
     const all = [...this.committed.map((l) => [l, true] as const), ...this.tentative.map((l) => [l, false] as const)];
     for (const [log, isCommitted] of all) {
       const id = String(log.args.id);
@@ -295,26 +308,53 @@ export class EscrowIndexer {
             amount: formatUsdcUnits(a.amount), amountUnits: String(a.amount), deadline: String(a.deadline),
             termsHash: a.termsHash, clientRef: a.clientRef, evidenceHash: null, status: 'Funded', settled: false,
             payout: null, fee: null, totalGasCostWei: '0', events: [],
+            milestones: [{ amount: formatUsdcUnits(a.amount), evidenceHash: null, released: false }], milestonesPaid: 0,
+            remaining: formatUsdcUnits(a.amount),
           };
           ev.detail = { amount: formatUsdcUnits(a.amount), viaAgent: job.agent ? 'yes' : 'no' };
           map.set(id, job);
           break;
         }
-        case 'EvidenceSubmitted':
-          if (job) { job.status = 'Delivered'; job.evidenceHash = log.args.evidenceHash; ev.detail = { evidenceHash: log.args.evidenceHash }; }
+        case 'MilestonesSet':
+          if (job) {
+            job.milestones = (log.args.amounts as bigint[]).map((m) => ({ amount: formatUsdcUnits(m), evidenceHash: null, released: false }));
+            ev.detail = { milestones: job.milestones.map((m) => m.amount).join(' + ') };
+            if (job.milestones.length < 2) continue; // a single payment needs no separate row
+          }
           break;
+        case 'EvidenceSubmitted': {
+          if (!job) break;
+          const m = Number(log.args.milestone ?? 0);
+          job.status = 'Delivered'; job.evidenceHash = log.args.evidenceHash;
+          if (job.milestones[m]) job.milestones[m].evidenceHash = log.args.evidenceHash;
+          ev.detail = { evidenceHash: log.args.evidenceHash, ...(job.milestones.length > 1 ? { milestone: `${m + 1} of ${job.milestones.length}` } : {}) };
+          break;
+        }
+        case 'MilestoneReleased': {
+          if (!job) break;
+          const m = Number(log.args.milestone);
+          job.status = 'Funded';
+          if (job.milestones[m]) job.milestones[m].released = true;
+          job.milestonesPaid = m + 1;
+          addRelease(job, log.args.providerPayout, log.args.protocolFee);
+          ev.detail = { milestone: `${m + 1} of ${job.milestones.length}`, providerPayout: formatUsdcUnits(log.args.providerPayout), protocolFee: formatUsdcUnits(log.args.protocolFee) };
+          break;
+        }
         case 'DisputeOpened':
           if (job) { job.status = 'Disputed'; ev.detail = { by: log.args.by }; }
           break;
         case 'PaymentReleased':
           if (job) {
             job.status = 'Paid'; job.settled = isCommitted;
-            job.payout = formatUsdcUnits(log.args.providerPayout); job.fee = formatUsdcUnits(log.args.protocolFee);
-            ev.detail = { providerPayout: job.payout, protocolFee: job.fee };
+            for (const m of job.milestones) m.released = true;
+            job.milestonesPaid = job.milestones.length;
+            addRelease(job, log.args.providerPayout, log.args.protocolFee);
+            job.remaining = '0';
+            ev.detail = { providerPayout: formatUsdcUnits(log.args.providerPayout), protocolFee: formatUsdcUnits(log.args.protocolFee) };
           }
           break;
         case 'JobRefunded':
-          if (job) { job.status = 'Refunded'; job.settled = isCommitted; ev.detail = { amount: formatUsdcUnits(log.args.amount) }; }
+          if (job) { job.status = 'Refunded'; job.settled = isCommitted; job.remaining = '0'; ev.detail = { amount: formatUsdcUnits(log.args.amount) }; }
           break;
         default:
           continue; // policy events are not job events

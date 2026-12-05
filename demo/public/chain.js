@@ -42,7 +42,11 @@
     title.append(node('span', 'tiny muted', `buyer ${role(data, j.buyer)} → provider ${role(data, j.provider)}${j.agent ? ' · via agent ' + role(data, j.agent) : ''}${j.arbiter ? ' · arbiter ' + role(data, j.arbiter) : ''}`));
     head.append(title, node('span', 'pill ' + j.status.toLowerCase(), j.status.toUpperCase() + (j.settled ? ' ✓' : '')));
     box.append(head);
-    if (j.status === 'Paid' && j.payout) box.append(node('p', 'tiny muted', `Provider received ${j.payout} · protocol fee ${j.fee}`));
+    if (j.milestones && j.milestones.length > 1) {
+      const parts = j.milestones.map((m, i) => `${i + 1}: ${m.amount}${m.released ? ' ✓' : m.evidenceHash ? ' (delivered)' : ''}`);
+      box.append(node('p', 'tiny muted', `Milestones ${j.milestonesPaid}/${j.milestones.length} paid · ${parts.join(' · ')} · in escrow ${j.remaining}`));
+    }
+    if (j.payout && (j.status === 'Paid' || (j.milestones && j.milestones.length > 1))) box.append(node('p', 'tiny muted', `Provider received ${j.payout} · protocol fee ${j.fee}`));
     const terms = node('div', 'tiny muted'); terms.append('terms ', node('span', 'mono', short(j.termsHash)));
     if (j.evidenceHash) { terms.append(' · evidence ', node('span', 'mono', short(j.evidenceHash))); }
     terms.append(` · deadline ${new Date(Number(j.deadline) * 1000).toLocaleString()}`);

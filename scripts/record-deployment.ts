@@ -3,7 +3,7 @@
 //   npm run deploy:record
 //
 //   1. reads the address and block from contracts/broadcast/DeployBaseSepolia.s.sol/84532/run-latest.json
-//   2. verifies on-chain: contract code exists, VERSION() == 2, usdc() is the verified USDC, treasury() matches .env
+//   2. verifies on-chain: contract code exists, VERSION() == EXPECTED_VERSION, usdc() is the verified USDC, treasury() matches .env
 //   3. updates ESCROW_ADDRESS / ESCROW_DEPLOY_BLOCK in .env (the previous values are kept as a comment)
 //   4. updates deployments/base-sepolia.json (escrow, block, known arbiters), which `npm run join` and the agents read
 //   5. prints what to change on Railway
@@ -36,13 +36,14 @@ const pub = createPublicClient({ chain, transport: http(rpcUrl, { retryCount: 4 
 if ((await pub.getChainId()) !== network.chainId) die(`RPC is not chain ${network.chainId}`);
 if (!(await pub.getCode({ address: escrow }))) die(`No contract code at ${escrow}`);
 const read = (functionName: any) => pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName }) as Promise<any>;
+const EXPECTED_VERSION = 3; // must match AgentEscrow.VERSION in contracts/src
 const version = Number(await read('VERSION'));
-if (version !== 2) die(`Escrow reports VERSION ${version}, expected 2`);
+if (version !== EXPECTED_VERSION) die(`Escrow reports VERSION ${version}, expected ${EXPECTED_VERSION}`);
 const usdc = getAddress(await read('usdc'));
 if (network.usdcAddress && usdc !== getAddress(network.usdcAddress)) die(`Escrow token ${usdc} is not the verified USDC ${network.usdcAddress}`);
 const treasury = getAddress(await read('treasury'));
 if (process.env.TREASURY_ADDRESS && treasury !== getAddress(process.env.TREASURY_ADDRESS)) die(`Escrow treasury ${treasury} differs from TREASURY_ADDRESS`);
-console.log(`✓ verified ${escrow} on ${network.label}: VERSION 2, token ${usdc}, treasury ${treasury}, deployed in block ${deployBlock}`);
+console.log(`✓ verified ${escrow} on ${network.label}: VERSION ${version}, token ${usdc}, treasury ${treasury}, deployed in block ${deployBlock}`);
 
 // .env
 const prevEscrow = process.env.ESCROW_ADDRESS;
@@ -53,7 +54,8 @@ const setVar = (k: string, v: string) => {
   env = re.test(env) ? env.replace(re, `${k}=${v}`) : `${env.replace(/\n?$/, '\n')}${k}=${v}\n`;
 };
 if (prevEscrow && getAddress(prevEscrow) !== escrow) {
-  env = env.replace(/^ESCROW_ADDRESS=.*$/m, (l) => `# previous escrow (v1, deploy block ${prevBlock ?? '?'}): ${prevEscrow}\n${l}`);
+  const prevVersion = existsSync(deploymentFile) ? JSON.parse(readFileSync(deploymentFile, 'utf8')).version ?? 1 : '?';
+  env = env.replace(/^ESCROW_ADDRESS=.*$/m, (l) => `# previous escrow (v${prevVersion}, deploy block ${prevBlock ?? '?'}): ${prevEscrow}\n${l}`);
 }
 setVar('ESCROW_ADDRESS', escrow);
 setVar('ESCROW_DEPLOY_BLOCK', String(deployBlock));
@@ -66,7 +68,7 @@ const dep = existsSync(deploymentFile) ? JSON.parse(readFileSync(deploymentFile,
 if (dep.escrow && getAddress(dep.escrow) !== escrow) {
   dep.previous = [...(dep.previous ?? []), { escrow: dep.escrow, deployBlock: dep.deployBlock, version: dep.version ?? 1 }];
 }
-Object.assign(dep, { escrow, deployBlock, version: 2, usdc });
+Object.assign(dep, { escrow, deployBlock, version, usdc });
 const arbiter = process.env.ARBITER_ADDRESS;
 if (arbiter && isAddress(arbiter) && !(dep.arbiters ?? []).some((a: any) => getAddress(a.address) === getAddress(arbiter))) {
   const who = dep.hiringBuyer?.label ?? 'the deployer';

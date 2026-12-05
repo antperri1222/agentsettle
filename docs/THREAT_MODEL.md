@@ -30,6 +30,7 @@ Implemented and tested (`npm run test:all`):
 - **Wallet-enforced spend policy**: owner → agent SpendPolicy with per-job cap, daily cap, provider allowlist, expiry and revocation, enforced in `createJobAsAgent`. Refunds do not restore daily budget. The SDK only approves exact token amounts.
 - **Idempotency / replay**: a per-buyer `clientRef` blocks a second funding of the same request, and the SDK returns the existing job on retry. Transaction replay is covered by account nonces and EIP-155 chain IDs.
 - **Party separation**: a job's arbiter cannot be its buyer, provider or buyer agent (checked at creation). The provider cannot be the buyer or agent.
+- **Milestones (v3)**: a job can be split into up to 10 stages. Each approval releases only the current stage; disputes, rulings and refunds only ever move the unreleased remainder, so an approved stage can't be clawed back and an unapproved one can't be taken early. Agent caps apply to the job total at creation.
 - **Arbiter choice (v2)**: a buyer agent can only name arbiters on its owner's on-chain arbiter allowlist, so a compromised agent cannot route disputes to a friendly arbiter. The provider sees the arbiter before working and can decline by refunding.
 - **Server holds no keys**: dashboard chain mode is read-only, and state comes from indexed events reconciled against storage.
 

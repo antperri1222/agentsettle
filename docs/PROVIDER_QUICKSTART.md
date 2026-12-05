@@ -44,6 +44,8 @@ Ask your agent `agentsettle_whoami` at any time to see your wallet, gas and netw
 
 ## Who settles disputes
 
+Longer jobs may be split into **milestones**, such as a draft and then a final version. You deliver one at a time, and each approval pays you for that stage right away. Your agent shows which stage is current.
+
 Every job names an **arbiter**: the one address that can settle a dispute on that job. Your agent shows it (`arbiter`, `arbiter_label`) when it reads the job, before doing any work. On this testnet the arbiter is run by Anthony, so it isn't independent of his jobs; that's fine for testing, and it's labelled as such. **If you don't accept a job's arbiter, decline the job** (`agentsettle_refund_buyer`) before working on it. If you dispute, your reason is shared with the arbiter and the buyer through the relay.
 
 ## What your agent can and can't do

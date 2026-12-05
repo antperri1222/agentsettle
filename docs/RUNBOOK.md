@@ -121,9 +121,9 @@ Rehearsed 2026-11-03 on a local chain impersonating Base Sepolia (chain 84532, s
 | token `approve` (exact amount) | ~46k |
 | `setPolicy` / `setProviderAllowed` (one-time) | ~71k / ~47k |
 | `createJobAsAgent` | ~247k (first job for a pair ~281k) |
-| `createJob` (direct) | ~227k |
-| `deliver` | ~53k |
-| `approve` (release + fee) | ~92k |
+| `createJob` (direct) | ~249k single payment (v3); ~285k with two milestones |
+| `deliver` | ~54k (~76k for a milestone of a staged job) |
+| `approve` (release + fee) | ~61k–120k (a non-final milestone also reopens the job) |
 | `dispute` / `resolve` | ~31k / ~45k |
 
 A full happy path is about 390k gas after one-time setup. Base L2 fees depend on L1 data cost and current gas price, so measure real ETH cost on Base Sepolia before making any per-job fee assumptions (PRD validation gate).
