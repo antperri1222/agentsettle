@@ -102,6 +102,8 @@ Each run writes a receipt log to `.agentsettle/sepolia-runs/`.
 
 **Confirmations are time-based.** On Base Sepolia a transaction counts as confirmed after ~5 s of blocks (25 blocks at 200 ms; `confirmationsFor()` in `sdk/networks.ts`). A fixed "3 blocks" would now be only 0.6 s.
 
+**Builder Code (attribution on base.dev).** Register the app on base.dev and copy the code from Settings > Builder Codes. Put it in `.env` as `BASE_BUILDER_CODE=…` and in `deployments/base-sepolia.json` as `"builderCode"`, so testers' `npm run join` adds it too. Every AgentSettle transaction then carries the ERC-8021 suffix (16 gas per non-zero byte; contracts ignore it). Check one transaction on base.dev > Onchain > Check Attribution.
+
 `AgentSettleClient.connect` refuses if the RPC chain ID ≠ 84532 or the escrow's `usdc()` is not the verified address.
 
 Rehearsed 2026-11-03 on a local chain impersonating Base Sepolia (chain 84532, stand-in USDC at the verified address, keystore signers, the real deploy script): all milestone checks passed.

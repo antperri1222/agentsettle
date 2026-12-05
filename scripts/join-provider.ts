@@ -45,7 +45,7 @@ const die = (m: string): never => { console.error(`✗ ${m}`); process.exit(1); 
 type Deployment = {
   network: string; chainId: number; escrow: string; deployBlock: number; usdc: string | null; relayUrl: string; rpcUrl?: string;
   hiringBuyer?: { label?: string; owner: string; agent: string };
-  joinIssueUrl?: string; feedbackIssueUrl?: string;
+  joinIssueUrl?: string; feedbackIssueUrl?: string; builderCode?: string | null;
 };
 const dep: Deployment = JSON.parse(readFileSync(deploymentFile, 'utf8'));
 const network = getNetwork(dep.network);
@@ -86,6 +86,8 @@ const managed: Record<string, string> = {
   ESCROW_DEPLOY_BLOCK: String(dep.deployBlock),
   AGENTSETTLE_RELAY_URL: dep.relayUrl,
   PROVIDER_AGENT_ADDRESS: address!,
+  // Base Builder Code (ERC-8021): attributes this agent's AgentSettle transactions to AgentSettle on base.dev.
+  ...(dep.builderCode ? { BASE_BUILDER_CODE: dep.builderCode } : {}),
 };
 const existing = existsSync(envFile) ? readFileSync(envFile, 'utf8') : '';
 const keyOf = (line: string) => /^\s*([A-Z0-9_]+)\s*=/.exec(line)?.[1];

@@ -16,6 +16,7 @@ import {
 import { agentEscrowAbi, mockUsdcAbi } from './artifacts.ts';
 import { FORBIDDEN_CHAIN_IDS, explorerTx, type NetworkConfig } from './networks.ts';
 import { clientRefFromKey } from './terms.ts';
+import { envBuilderCodeSuffix } from './builder-code.ts';
 
 export const JOB_STATUS = ['None', 'Funded', 'Delivered', 'Disputed', 'Paid', 'Refunded'] as const;
 export type JobStatus = (typeof JOB_STATUS)[number];
@@ -79,6 +80,11 @@ export interface ConnectOptions {
   onStage?: (stage: TxStage, info: { action: string; hash?: Hex }) => void;
   /** How long to wait for confirmation before reporting the transaction as pending (default 120 s). */
   confirmTimeoutMs?: number;
+  /**
+   * ERC-8021 attribution suffix appended to every transaction's calldata (Base Builder Codes). Defaults to the code in
+   * BASE_BUILDER_CODE, if set. Pass null to send without one.
+   */
+  dataSuffix?: Hex | null;
 }
 
 /** A transaction was broadcast but not confirmed in time. It may still confirm: never re-send blindly. */
@@ -124,6 +130,7 @@ export class AgentSettleClient {
   readonly wallet?: Wallet;
   private onStage?: ConnectOptions['onStage'];
   private readonly confirmTimeoutMs: number;
+  private readonly dataSuffix: Hex | undefined;
 
   private constructor(o: ConnectOptions, token: Address) {
     this.network = o.network;
@@ -133,6 +140,7 @@ export class AgentSettleClient {
     this.wallet = o.wallet;
     this.onStage = o.onStage;
     this.confirmTimeoutMs = o.confirmTimeoutMs ?? 120_000;
+    this.dataSuffix = o.dataSuffix === null ? undefined : o.dataSuffix ?? envBuilderCodeSuffix();
   }
 
   /**
@@ -215,7 +223,7 @@ export class AgentSettleClient {
     if (!wallet) throw new AgentSettleError('NoSigner', 'This client is read-only');
     let request;
     try {
-      ({ request } = await this.publicClient.simulateContract({ address, abi, functionName, args, account: wallet.account } as any));
+      ({ request } = await this.publicClient.simulateContract({ address, abi, functionName, args, account: wallet.account, ...(this.dataSuffix ? { dataSuffix: this.dataSuffix } : {}) } as any));
     } catch (e) {
       decodeRevert(e);
     }
@@ -230,7 +238,7 @@ export class AgentSettleClient {
     let hash: Hex | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
-        hash = await wallet.writeContract({ ...(request as any), ...fees });
+        hash = await wallet.writeContract({ ...(request as any), ...(this.dataSuffix ? { dataSuffix: this.dataSuffix } : {}), ...fees });
         break;
       } catch (e) {
         // An earlier transaction from this wallet holds the same nonce: re-send with 2x/4x/8x fees to replace it.
