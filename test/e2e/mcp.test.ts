@@ -138,6 +138,8 @@ test('full agent-to-agent job through MCP: create → find → deliver → verif
   const review = await call(buyer, 'agentsettle_review_delivery', { job_id: id });
   assert.equal(review.data.deliverable, report);
   assert.equal(review.data.deliverable_verified_against_chain, true);
+  assert.equal(review.data.deliverable_stats.characters, [...report].length);
+  assert.equal(review.data.deliverable_stats.words, report.split(/\s+/).filter((w: string) => /[\p{L}\p{N}]/u.test(w)).length);
   assert.match(review.data.warning, /UNTRUSTED/);
 
   const wrongAmount = await call(buyer, 'agentsettle_approve_payment', { job_id: id, confirm_amount_usdc: '15' });

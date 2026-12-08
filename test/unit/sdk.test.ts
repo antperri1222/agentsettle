@@ -69,3 +69,19 @@ test('network errors name the host and cause instead of a bare "fetch failed"', 
   const rc = new RelayClient({ url: 'http://127.0.0.1:39871', account: privateKeyToAccount('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d'), chainId: 31337, escrow: '0x0000000000000000000000000000000000000001' });
   await assert.rejects(rc.put('hello'), (err: unknown) => err instanceof RelayError && /Could not reach 127\.0\.0\.1:39871 \(ECONNREFUSED/.test((err as Error).message));
 });
+
+test('textStats counts words, characters, lines and paragraphs exactly', async () => {
+  const { textStats } = await import('../../sdk/text-stats.ts');
+  const t = textStats('# Title\n\nDon\'t stop — e-mail me.\nSecond line 42 🚀\n\n\nLast para.\n');
+  assert.equal(t.words, 10, 'headings marks, dashes and emoji alone are not words');
+  assert.equal(t.lines, 7);
+  assert.equal(t.non_empty_lines, 4);
+  assert.equal(t.paragraphs, 3);
+  assert.equal(textStats('🚀').characters, 1);
+  assert.equal(textStats('🚀').bytes_utf8, 4);
+  assert.equal(textStats('').words, 0);
+  assert.equal(textStats('').lines, 0);
+  assert.equal(textStats('a\r\nb').lines, 2);
+  assert.equal(textStats('one two  three\tfour').words, 4);
+  assert.equal(textStats('  ').characters_excluding_whitespace, 0);
+});
