@@ -44,6 +44,7 @@ Implemented and tested (`npm run test:all`):
 - **Daily cap uses UTC day buckets** (`block.timestamp / 1 days`), so up to 2× the daily cap can be spent across a midnight boundary.
 - **Indexer** is in-memory and treats N confirmations as final. A reorg deeper than N would not be repaired, and there is no persistent store yet.
 - **Simulation mode** remains unauthenticated by design. Its `actorId` values authorize nothing on-chain.
+- **x402 escrow** (`docs/X402.md`): the buyer receives the response before paying, so a buyer who never approves leaves the provider relying on a dispute, the same as for any job. The in-process lock against two concurrent requests on one job covers a single server instance; across instances, the contract's `deliver()` state check is the guard (the second request's work is wasted, but its response is never released). An authorization signature can be replayed within its 5-minute window only for the same job and the same request, and the job pays once.
 - `MockUSDC` can be minted by anyone and exists only for local Anvil.
 - Not audited, and no formal verification or disclosure process yet.
 

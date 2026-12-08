@@ -237,6 +237,22 @@ export class AgentSettleClient {
     return this.publicClient.readContract({ address: this.token, abi: mockUsdcAbi, functionName: 'allowance', args: [owner, this.escrow] });
   }
 
+  /** Has `owner` allowed `agent` to pay `provider` (createJobAsAgent)? */
+  async isProviderAllowed(owner: Address, agent: Address, provider: Address): Promise<boolean> {
+    return this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'providerAllowed', args: [owner, agent, provider] }) as Promise<boolean>;
+  }
+
+  /** Has `owner` allowed `agent` to name `arbiter` on its jobs? */
+  async isArbiterAllowed(owner: Address, agent: Address, arbiter: Address): Promise<boolean> {
+    return this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'arbiterAllowed', args: [owner, agent, arbiter] }) as Promise<boolean>;
+  }
+
+  /** EIP-191 signature by this client's wallet (used for off-chain authorizations such as x402 escrow payments). */
+  async signMessage(message: string): Promise<Hex> {
+    if (!this.wallet) throw new AgentSettleError('NoSigner', 'This client is read-only');
+    return this.wallet.signMessage({ account: this.wallet.account, message });
+  }
+
   async jobIdByRef(buyer: Address, clientRef: Hex): Promise<bigint> {
     return this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'jobIdByRef', args: [buyer, clientRef] });
   }

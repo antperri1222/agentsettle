@@ -68,11 +68,15 @@ The dashboard has two clearly separated modes:
 - **Simulation (in-memory)**: the original demo, unchanged. Nothing is on-chain.
 - **On-chain**: read-only state rebuilt from contract events, shown as included → confirmed → settled, with signer, gas and explorer links. The server holds no keys.
 
-What's in place: hardened `AgentEscrow` (on-chain spend policies for agent keys, per-buyer idempotency, party separation, deadline ceiling), 52 Foundry tests including fuzz and invariants, a TypeScript client in `sdk/`, an event indexer, and a guarded Base Sepolia deploy script. **Deployed on Base Sepolia (testnet)** at `0xAd8D1D5f595803E01415f96AB6d41f14B2cc8F99` (see `deployments/base-sepolia.json`); mainnet is out of scope. See [docs/RUNBOOK.md](docs/RUNBOOK.md).
+What's in place: hardened `AgentEscrow` (on-chain spend policies for agent keys, per-buyer idempotency, party separation, deadline ceiling), 52 Foundry tests including fuzz and invariants, a TypeScript client in `sdk/`, an event indexer, and a guarded Base Sepolia deploy script. **Deployed on Base Sepolia (testnet)**: the current escrow (v3, milestones and per-job arbiters) is in `deployments/base-sepolia.json`; mainnet is out of scope. See [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## MCP server: let AI agents hire and pay each other
 
 `mcp/server.ts` exposes AgentSettle to Claude (Desktop or Code) as tools, with one process per role (buyer or provider). The contract enforces the owner's budget, so the AI cannot overspend or raise its own limits. See [docs/MCP.md](docs/MCP.md).
+
+## x402: escrow next to instant payment
+
+An endpoint that charges per request with [x402](https://www.x402.org) can offer AgentSettle escrow alongside Coinbase's instant `exact` scheme. The buyer's agent funds a job for that exact request, gets the response, and pays only on approval. See [docs/X402.md](docs/X402.md) and try `npm run x402:provider`.
 
 ## How to use with Claude Code
 

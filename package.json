@@ -23,7 +23,8 @@
     "relay": "node relay/server.ts",
     "join": "node scripts/join.mjs",
     "arbiter": "node --env-file-if-exists=.env scripts/arbiter.ts",
-    "deploy:record": "node scripts/record-deployment.ts"
+    "deploy:record": "node scripts/record-deployment.ts",
+    "x402:provider": "node --env-file-if-exists=.env scripts/x402-provider.ts"
   },
   "engines": {
     "node": ">=22.18"
@@ -34,7 +35,13 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
     "@types/node": "^22.20.5",
+    "@x402/core": "^2.33.0",
+    "@x402/evm": "^2.33.0",
+    "@x402/express": "^2.33.0",
+    "@x402/fetch": "^2.33.0",
+    "express": "^5.3.0",
     "typescript": "^5.9.3"
   }
 }

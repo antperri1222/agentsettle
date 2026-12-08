@@ -15,7 +15,8 @@ import { NETWORKS } from '../../sdk/networks.ts';
 import { hashEvidence, parseUsdcUnits } from '../../sdk/terms.ts';
 import { RelayClient } from '../../sdk/relay.ts';
 import { createRelay } from '../../relay/server.ts';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
+import { agentSettleX402 } from '../../sdk/x402-server.ts';
 
 /**
  * Drives two real AgentSettle MCP servers (buyer + provider) over stdio, exactly as an MCP client like Claude would,
@@ -47,7 +48,8 @@ async function connect(role: 'buyer' | 'provider', extra: Record<string, string>
 
 async function call(c: Client, name: string, args: Record<string, unknown> = {}) {
   const r = (await c.callTool({ name, arguments: args })) as { isError?: boolean; content: { type: string; text: string }[] };
-  return { isError: Boolean(r.isError), data: JSON.parse(r.content[0].text) };
+  try { return { isError: Boolean(r.isError), data: JSON.parse(r.content[0].text) }; }
+  catch { return { isError: true, data: { protocolError: r.content[0].text } }; }
 }
 
 before(async () => {
@@ -76,7 +78,7 @@ after(async () => {
 test('each role exposes only its own tools; nothing can move tokens, change policy or export keys', async () => {
   const b = (await buyer.listTools()).tools.map((t) => t.name).sort();
   const p = (await provider.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(b, ['agentsettle_add_statement', 'agentsettle_approve_payment', 'agentsettle_create_job', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_reclaim_expired', 'agentsettle_review_delivery', 'agentsettle_tx_status', 'agentsettle_whoami']);
+  assert.deepEqual(b, ['agentsettle_add_statement', 'agentsettle_approve_payment', 'agentsettle_create_job', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_pay_x402_request', 'agentsettle_reclaim_expired', 'agentsettle_review_delivery', 'agentsettle_tx_status', 'agentsettle_whoami']);
   assert.deepEqual(p, ['agentsettle_add_statement', 'agentsettle_deliver', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_refund_buyer', 'agentsettle_tx_status', 'agentsettle_whoami']);
   for (const t of [...(await buyer.listTools()).tools, ...(await provider.listTools()).tools]) {
     assert.doesNotMatch(t.name, /transfer|export|private|policy|allowance|withdraw/i);
@@ -342,4 +344,44 @@ test('AGENTSETTLE_AUTONOMOUS_APPROVAL=1 removes the human-approval flag (explici
     const approve = (await auto.listTools()).tools.find((t) => t.name === 'agentsettle_approve_payment')!;
     assert.equal(approve._meta?.['anthropic/requiresUserInteraction'], undefined);
   } finally { await auto.close(); }
+});
+
+test('buyer agent pays an x402 endpoint through escrow, reviews the response with exact counts, approves', async () => {
+  const providerSdk = await AgentSettleClient.connect({ network: NETWORKS.anvil, publicClient: localPublicClient(d.rpcUrl), escrowAddress: d.escrow, expectedTokenAddress: d.token, wallet: await devWallet('providerAgent', d.rpcUrl), dataSuffix: null });
+  const mw = agentSettleX402({
+    client: providerSdk, arbiters: [d.roles.arbiter],
+    routes: { 'POST /translate': { price: '0.4', description: 'Translate the posted text to French', acceptanceCriteria: ['Plain text, at most 10 words'] } },
+  });
+  const api = createServer((req, res) => void mw(req, res, () => { res.setHeader('content-type', 'text/plain'); res.end('Bonjour tout le monde'); }));
+  await new Promise<void>((r) => api.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(api.address() as { port: number }).port}/translate`;
+  try {
+    const tooMuch = await call(buyer, 'agentsettle_pay_x402_request', { url, method: 'POST', body: '{"text":"Hello everyone"}', max_amount_usdc: '0.3' });
+    assert.equal(tooMuch.data.paid, false);
+    assert.equal(tooMuch.data.reason, 'OverCap');
+
+    const r = await call(buyer, 'agentsettle_pay_x402_request', { url, method: 'POST', body: '{"text":"Hello everyone"}', max_amount_usdc: '0.5' });
+    assert.equal(r.isError, false, JSON.stringify(r.data));
+    assert.equal(r.data.paid, true);
+    assert.equal(r.data.job_status, 'Delivered');
+    assert.equal(r.data.amount_usdc, '0.4');
+    assert.equal(r.data.response, 'Bonjour tout le monde');
+    assert.equal(r.data.response_matches_onchain_delivery, true);
+    assert.equal(r.data.response_stats.words, 4);
+    assert.ok(r.data.next_actions.some((x: string) => x.startsWith('agentsettle_approve_payment')));
+
+    const review = await call(buyer, 'agentsettle_review_delivery', { job_id: r.data.job_id });
+    assert.equal(review.data.deliverable, 'Bonjour tout le monde');
+    assert.equal(review.data.deliverable_verified_against_chain, true);
+    assert.equal(review.data.terms_verified_against_chain, true);
+    assert.deepEqual(review.data.acceptance_criteria, ['Plain text, at most 10 words']);
+    assert.equal(review.data.deliverable_stats.words, 4);
+
+    const paid = await call(buyer, 'agentsettle_approve_payment', { job_id: r.data.job_id, confirm_amount_usdc: '0.4' });
+    assert.equal(paid.isError, false, JSON.stringify(paid.data));
+    assert.equal((await providerSdk.getJob(BigInt(r.data.job_id))).status, 'Paid');
+
+    const insecure = await call(buyer, 'agentsettle_pay_x402_request', { url: 'http://example.com/x', max_amount_usdc: '0.1' });
+    assert.equal(insecure.isError, true);
+  } finally { api.close(); }
 });

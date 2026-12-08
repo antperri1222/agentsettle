@@ -102,6 +102,10 @@ npm run owner -- onboard 0xTheirProviderAddress        # allowlist + top up thei
 
 Running it twice is safe: it skips whatever is already done. The deployment they join is described in `deployments/base-sepolia.json` (escrow, relay, and your owner/buyer-agent addresses), so update that file if you redeploy or move the relay. Then hire them from your buyer agent by giving it their provider address.
 
+## Paying x402 endpoints (buyer)
+
+`agentsettle_pay_x402_request` calls an endpoint that charges with x402. If the endpoint offers `agentsettle-escrow`, the tool funds a job for exactly that request (capped by `max_amount_usdc` and the on-chain policy) and returns the response with its job id. The buyer then reviews and approves as usual. Endpoints that only take instant `exact` payment are reported, not paid. See [X402.md](X402.md).
+
 ## Local Anvil
 
 With `npm run chain:up` running and no `AGENTSETTLE_NETWORK` in `.env`, the server uses the public Anvil dev keys for each role (refused on any other chain). `npm run mcp:setup -- buyer` needs no password in that mode.

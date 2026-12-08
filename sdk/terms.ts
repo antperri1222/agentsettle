@@ -19,6 +19,11 @@ export interface TaskTermsV1 {
    * and match the on-chain milestones. Omitted for a single payment (keeps existing terms hashes unchanged).
    */
   milestones?: { amountUnits: string; description: string }[];
+  /**
+   * Optional: the job pays for one specific HTTP request made through x402 (see sdk/x402.ts). Binds the escrow to
+   * that request so a funded job cannot be spent on a different input. Omitted for ordinary jobs.
+   */
+  x402?: { method: string; path: string; requestHash: string };
 }
 
 function canonical(value: unknown): string {
@@ -47,6 +52,7 @@ export function canonicalTerms(terms: TaskTermsV1): string {
     const sum = terms.milestones.reduce((a, m) => a + BigInt(m.amountUnits), 0n);
     if (String(sum) !== terms.amountUnits) throw new Error('Milestone amounts must add up to amountUnits');
   }
+  if (terms.x402 && !/^0x[0-9a-f]{64}$/.test(terms.x402.requestHash)) throw new Error('x402.requestHash must be a lowercase 32-byte hex hash');
   return canonical({ ...terms, escrow: terms.escrow.toLowerCase(), provider: terms.provider.toLowerCase() });
 }
 
