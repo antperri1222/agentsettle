@@ -135,14 +135,20 @@ try {
 console.log('\n4. Connect your AI agent');
 const node = process.execPath;
 const server = join(REPO, 'mcp', 'server.ts');
-const has = (bin: string) => spawnSync(bin, ['--version'], { stdio: 'ignore' }).status === 0;
-const show = (args: string[]) => args.map((a) => (/[\s"]/.test(a) || a.includes('/') ? `"${a}"` : a)).join(' ');
+// Windows: npm-installed CLIs are .cmd shims (codex.cmd, claude.cmd) that Node can only start through the shell,
+// so the command line is built with each argument quoted (paths with spaces, KEY=value pairs).
+const WIN = process.platform === 'win32';
+const winQuote = (a: string) => (/^[\w@%+:.\/\\-]+$/.test(a) ? a : `"${a.replace(/"/g, '\\"')}"`);
+const run = (bin: string, args: string[], opts: Parameters<typeof spawnSync>[2] = {}) =>
+  WIN ? spawnSync([bin, ...args].map(winQuote).join(' '), { ...opts, shell: true }) : spawnSync(bin, args, opts);
+const has = (bin: string) => run(bin, ['--version'], { stdio: 'ignore' }).status === 0;
+const show = (args: string[]) => args.map((a) => (/[\s"\\]/.test(a) || a.includes('/') ? `"${a}"` : a)).join(' ');
 // Codex gives each MCP tool call 60 s by default; return "pending" (with the tx hash) well before that instead of
 // letting Codex time out while a transaction is still in flight.
 const clients = [
-  { name: 'Claude Code', bin: 'claude', isRegistered: () => spawnSync('claude', ['mcp', 'get', SERVER_NAME], { stdio: 'ignore' }).status === 0,
+  { name: 'Claude Code', bin: 'claude', isRegistered: () => run('claude', ['mcp', 'get', SERVER_NAME], { stdio: 'ignore' }).status === 0,
     add: ['claude', 'mcp', 'add', SERVER_NAME, '--scope', 'user', '-e', 'AGENTSETTLE_ROLE=provider', '--', node, server], restart: 'Claude Code' },
-  { name: 'Codex', bin: 'codex', isRegistered: () => (spawnSync('codex', ['mcp', 'list'], { encoding: 'utf8' }).stdout ?? '').includes(SERVER_NAME),
+  { name: 'Codex', bin: 'codex', isRegistered: () => String(run('codex', ['mcp', 'list'], { encoding: 'utf8' }).stdout ?? '').includes(SERVER_NAME),
     add: ['codex', 'mcp', 'add', SERVER_NAME, '--env', 'AGENTSETTLE_ROLE=provider', '--env', 'AGENTSETTLE_CONFIRM_TIMEOUT_MS=45000', '--', node, server], restart: 'Codex' },
 ];
 for (const c of clients) {
@@ -155,7 +161,7 @@ for (const c of clients) {
     const answer = (await rl.question(`  Register "${SERVER_NAME}" with ${c.name} now? [Y/n] `)).trim().toLowerCase();
     rl.close();
     if (answer === '' || answer === 'y' || answer === 'yes') {
-      done = spawnSync(c.add[0], c.add.slice(1), { stdio: 'inherit' }).status === 0;
+      done = run(c.add[0], c.add.slice(1), { stdio: 'inherit' }).status === 0;
       if (done) ok(`${c.name}: registered "${SERVER_NAME}" (restart any open ${c.restart} sessions)`);
       else bad(`${c.name} registration failed; run the command below yourself`);
     }
@@ -177,7 +183,7 @@ if (has('codex') && clients[1].isRegistered()) {
   if (before.includes(header) && !/default_tools_approval_mode/.test(own)) {
     const extra = ['startup_timeout_sec = 30', 'default_tools_approval_mode = "writes"'].filter((l) => !own.includes(l.split(' ')[0]));
     writeFileSync(cfg, before.replace(header, header + extra.join('\n') + '\n'));
-    if (spawnSync('codex', ['mcp', 'get', SERVER_NAME], { stdio: 'ignore' }).status === 0) ok('Codex: will ask before sending any transaction (default_tools_approval_mode = "writes")');
+    if (run('codex', ['mcp', 'get', SERVER_NAME], { stdio: 'ignore' }).status === 0) ok('Codex: will ask before sending any transaction (default_tools_approval_mode = "writes")');
     else { writeFileSync(cfg, before); bad(`Codex rejected the approval setting; see docs/PROVIDER_QUICKSTART.md to set it by hand`); }
   } else if (/default_tools_approval_mode/.test(own)) ok('Codex: tool approval mode already set');
 }
