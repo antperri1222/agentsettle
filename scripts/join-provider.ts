@@ -19,6 +19,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
+import { PROVIDER_READ_ONLY_TOOLS, withAgentSettleApprovals } from './codex-config.ts';
 import { createPublicClient, formatEther, getAddress, http, type Address, type Chain, type PublicClient } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { baseSepolia } from 'viem/chains';
@@ -170,22 +171,18 @@ for (const c of clients) {
 }
 if (process.platform === 'darwin' || process.platform === 'win32') console.log(`  Claude app:  npm run mcp:install-desktop -- provider   (then quit Claude fully and reopen it)`);
 
-// Codex: ask before any transaction (deliver/refund/dispute; read-only tools run freely) and allow a slower start.
-// Codex validates its config on load, so the edit is checked with `codex mcp get` and rolled back if rejected.
+// Codex: ask before any transaction (deliver/refund/dispute/statements), let read-only tools run, allow a slower
+// start. Codex validates its config on load, so the edit is checked with `codex mcp get` and rolled back if rejected.
 if (has('codex') && clients[1].isRegistered()) {
   const cfg = join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml');
-  const header = `[mcp_servers.${SERVER_NAME}]\n`;
   const before = existsSync(cfg) ? readFileSync(cfg, 'utf8') : '';
-  const start = before.indexOf(header);
-  const rest = start < 0 ? '' : before.slice(start + header.length);
-  const next = /^\[(?!mcp_servers\.agentsettle-provider\.)/m.exec(rest); // the next table that isn't one of ours
-  const own = rest.slice(0, next ? next.index : rest.length);
-  if (before.includes(header) && !/default_tools_approval_mode/.test(own)) {
-    const extra = ['startup_timeout_sec = 30', 'default_tools_approval_mode = "writes"'].filter((l) => !own.includes(l.split(' ')[0]));
-    writeFileSync(cfg, before.replace(header, header + extra.join('\n') + '\n'));
-    if (run('codex', ['mcp', 'get', SERVER_NAME], { stdio: 'ignore' }).status === 0) ok('Codex: will ask before sending any transaction (default_tools_approval_mode = "writes")');
-    else { writeFileSync(cfg, before); bad(`Codex rejected the approval setting; see docs/PROVIDER_QUICKSTART.md to set it by hand`); }
-  } else if (/default_tools_approval_mode/.test(own)) ok('Codex: tool approval mode already set');
+  const after = withAgentSettleApprovals(before, SERVER_NAME, PROVIDER_READ_ONLY_TOOLS);
+  if (after === before) ok('Codex: approval settings already in place');
+  else {
+    writeFileSync(cfg, after);
+    if (run('codex', ['mcp', 'get', SERVER_NAME], { stdio: 'ignore' }).status === 0) ok('Codex: asks before anything that sends a transaction; read-only checks run without asking');
+    else { writeFileSync(cfg, before); bad('Codex rejected the approval settings; see docs/PROVIDER_QUICKSTART.md to set them by hand'); }
+  }
 }
 
 // ── Summary ──

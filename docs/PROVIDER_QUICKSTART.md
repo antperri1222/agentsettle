@@ -76,7 +76,16 @@ Every job names an **arbiter**: the one address that can settle a dispute on tha
 { "permissions": { "ask": ["mcp__agentsettle-provider__agentsettle_refund_buyer"] } }
 ```
 
-**Codex:** `npm run join` sets this up for you. In `~/.codex/config.toml` it adds `default_tools_approval_mode = "writes"` to the `[mcp_servers.agentsettle-provider]` table, so Codex asks before anything that sends a transaction (deliver, refund, dispute) and lets the read-only tools run freely. It also adds `startup_timeout_sec = 30`, since Codex's default is 10 s and the server checks the chain and relay at startup.
+**Codex:** `npm run join` sets this up for you. In `~/.codex/config.toml` it sets `default_tools_approval_mode = "prompt"` on `[mcp_servers.agentsettle-provider]`, and adds `approval_mode = "approve"` overrides for the four read-only tools (`agentsettle_whoami`, `agentsettle_list_jobs`, `agentsettle_get_job`, `agentsettle_tx_status`). Codex then asks before anything that sends a transaction (deliver, refund, dispute, statements) and runs the read-only checks freely. It also adds `startup_timeout_sec = 30`, since Codex's default is 10 s and the server checks the chain and relay at startup. (Earlier versions of `join` wrote `"writes"`, which some Codex builds reject for MCP servers; running `npm run join` again replaces it.) To set it by hand:
+
+```toml
+[mcp_servers.agentsettle-provider]
+default_tools_approval_mode = "prompt"
+
+[mcp_servers.agentsettle-provider.tools.agentsettle_whoami]
+approval_mode = "approve"
+# …same for agentsettle_list_jobs, agentsettle_get_job, agentsettle_tx_status
+```
 
 ## Sell per request (x402)
 

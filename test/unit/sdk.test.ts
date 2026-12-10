@@ -85,3 +85,19 @@ test('textStats counts words, characters, lines and paragraphs exactly', async (
   assert.equal(textStats('one two  three\tfour').words, 4);
   assert.equal(textStats('  ').characters_excluding_whitespace, 0);
 });
+
+test('Codex config: prompt by default, read-only tools pre-approved, old "writes" replaced, idempotent, CRLF kept', async () => {
+  const { withAgentSettleApprovals } = await import('../../scripts/codex-config.ts');
+  const tools = ['agentsettle_whoami', 'agentsettle_get_job'];
+  const base = '[mcp_servers.agentsettle-provider]\ncommand = "node"\ndefault_tools_approval_mode = "writes"\n\n[mcp_servers.agentsettle-provider.env]\nAGENTSETTLE_ROLE = "provider"\n\n[mcp_servers.other]\ncommand = "x"\n';
+  const out = withAgentSettleApprovals(base, 'agentsettle-provider', tools);
+  assert.ok(!out.includes('"writes"'));
+  assert.equal(out.match(/default_tools_approval_mode/g)!.length, 1);
+  assert.match(out, /\[mcp_servers\.agentsettle-provider\]\ndefault_tools_approval_mode = "prompt"\nstartup_timeout_sec = 30\ncommand = "node"/);
+  assert.match(out, /\[mcp_servers\.agentsettle-provider\.tools\.agentsettle_whoami\]\napproval_mode = "approve"/);
+  assert.match(out, /\[mcp_servers\.other\]\ncommand = "x"/, 'other servers untouched');
+  assert.equal(withAgentSettleApprovals(out, 'agentsettle-provider', tools), out, 'idempotent');
+  assert.equal(withAgentSettleApprovals('[mcp_servers.x]\n', 'agentsettle-provider', tools), '[mcp_servers.x]\n', 'not registered: unchanged');
+  const crlf = withAgentSettleApprovals(base.replace(/\n/g, '\r\n'), 'agentsettle-provider', tools);
+  assert.ok(!/[^\r]\n/.test(crlf), 'Windows line endings preserved');
+});
