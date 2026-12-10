@@ -194,6 +194,7 @@ const HINTS: Record<string, string> = {
   DeadlineNotPassed: 'The deadline has not passed yet.',
   DuplicateClientRef: 'A job with this idempotency key already exists.',
   InvalidDeadline: 'Deadline must be in the future and at most 90 days away.',
+  InsufficientGas: 'Nothing was sent and nothing changed on-chain. Once the wallet has a little ETH, retry the same call.',
 };
 
 function fail(e: unknown) {
@@ -392,6 +393,8 @@ server.registerTool('agentsettle_whoami', {
       testnet_only: true,
     };
     if (role === 'provider') out.wallet_usdc_balance = formatUsdcUnits(await client.tokenBalance(me)); // what you've been paid
+    const gas = await client.gasCheck(me).catch(() => null);
+    if (gas && !gas.enough) out.gas_warning = `${gas.message} Until then this wallet cannot send transactions${role === 'provider' ? ' (deliver, refund, dispute)' : ''}.`;
     if (role === 'buyer' && owner) {
       const [perJobCap, dailyCap, expiresAt, active] = await publicClient.readContract({ address: escrowAddress, abi: agentEscrowAbi, functionName: 'policies', args: [owner, me] });
       const spent = await publicClient.readContract({ address: escrowAddress, abi: agentEscrowAbi, functionName: 'spentPerDay', args: [owner, me, now / 86400n] });
@@ -566,7 +569,10 @@ if (role === 'buyer') {
       const termsHash = hashTerms(terms);
       await storeBlob('terms', termsHash, canonicalTerms(terms)); // before funding: the provider must be able to read them
       const res = await client.createJob({ owner, provider, arbiter, amount, deadline, termsHash, idempotencyKey: key, milestones: stages?.map((m) => BigInt(m.amountUnits)) });
+      // A provider wallet without ETH cannot deliver; say so now rather than when it tries.
+      const providerGas = await client.gasCheck(provider).catch(() => null);
       return ok({
+        ...(providerGas && !providerGas.enough ? { provider_gas_warning: `The provider cannot deliver yet. ${providerGas.message} The job stays funded meanwhile; tell the owner.` } : {}),
         job_id: res.jobId, status: 'Funded', amount_usdc: formatUsdcUnits(amount), provider, arbiter, arbiter_label: arbiterLabel(arbiter), terms_hash: termsHash,
         ...(stages ? { milestones: stages.map((m, i) => ({ number: i + 1, amount_usdc: formatUsdcUnits(BigInt(m.amountUnits)), description: m.description })) } : {}),
         deadline: new Date(Number(deadline) * 1000).toISOString(), idempotency_key: key, ...(res.receipt ? tx(res.receipt) : {}),

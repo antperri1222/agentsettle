@@ -79,7 +79,15 @@ async function onboard(provider: Address, ethTarget: string) {
   if (bal >= target) { console.log(`✓ provider already has ${formatEther(bal)} ETH for fees`); return; }
   const value = target - bal;
   const mine = await pub.getBalance({ address: owner });
-  if (mine < value + parseEther('0.00002')) throw new Error(`Owner has only ${formatEther(mine)} ETH; get more from the Coinbase faucet first.`);
+  if (mine < value + parseEther('0.00002')) {
+    const affordable = mine - parseEther('0.00002');
+    const smaller = affordable > parseEther('0.00003') ? (Number(formatEther(affordable)) * 0.9).toFixed(5) : null;
+    throw new Error([
+      `${provider} is allowlisted but NOT funded: the owner has only ${formatEther(mine)} ETH. Until it has gas, this provider cannot deliver.`,
+      ...(smaller ? [`  Fix now with a smaller amount:  npm run owner -- onboard ${provider} ${smaller}`] : []),
+      `  Or top up the owner wallet ${owner} at https://portal.cdp.coinbase.com/products/faucet (Base Sepolia, ETH), then run onboard again.`,
+    ].join('\n'));
+  }
   const hash = await wallet.sendTransaction({ to: provider, value, chain, account: wallet.account! });
   const r = await pub.waitForTransactionReceipt({ hash, confirmations: network.confirmations });
   if (r.status !== 'success') throw new Error(`ETH transfer reverted: ${hash}`);

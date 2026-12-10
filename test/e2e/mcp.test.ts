@@ -385,3 +385,28 @@ test('buyer agent pays an x402 endpoint through escrow, reviews the response wit
     assert.equal(insecure.isError, true);
   } finally { api.close(); }
 });
+
+test('a provider wallet with no ETH: the buyer is warned at job creation, and delivery fails clearly with nothing sent', async () => {
+  const { generatePrivateKey, privateKeyToAccount } = await import('viem/accounts');
+  const { createWalletClient, http } = await import('viem');
+  const pub = localPublicClient(d.rpcUrl);
+  const broke = privateKeyToAccount(generatePrivateKey());
+  const owner = await AgentSettleClient.connect({ network: NETWORKS.anvil, publicClient: pub, escrowAddress: d.escrow, expectedTokenAddress: d.token, wallet: await devWallet('owner', d.rpcUrl) });
+  const now = (await pub.getBlock()).timestamp;
+  await owner.setPolicy(d.roles.buyerAgent, parseUsdcUnits('5'), parseUsdcUnits('100'), now + 86_400n);
+  await owner.approveSpend(parseUsdcUnits('100'));
+  await owner.setProviderAllowed(d.roles.buyerAgent, broke.address, true);
+
+  const created = await call(buyer, 'agentsettle_create_job', { provider: broke.address, amount_usdc: '0.2', description: 'Job for a provider with no gas', acceptance_criteria: ['anything'] });
+  assert.equal(created.isError, false, JSON.stringify(created.data));
+  assert.match(created.data.provider_gas_warning, /cannot deliver yet.*0 ETH.*onboard/s);
+
+  const funded = await call(buyer, 'agentsettle_create_job', { provider: d.roles.providerAgent, amount_usdc: '0.2', description: 'Job for a funded provider', acceptance_criteria: ['anything'] });
+  assert.equal(funded.data.provider_gas_warning, undefined, 'no warning when the provider has gas');
+
+  const brokeClient = await AgentSettleClient.connect({ network: NETWORKS.anvil, publicClient: pub, escrowAddress: d.escrow, expectedTokenAddress: d.token, wallet: createWalletClient({ account: broke, chain: pub.chain, transport: http(d.rpcUrl) }), dataSuffix: null });
+  const nonceBefore = await pub.getTransactionCount({ address: broke.address });
+  await assert.rejects(brokeClient.deliver(BigInt(created.data.job_id), `0x${'11'.repeat(32)}`), (e: any) => e.code === 'InsufficientGas' && /0 ETH.*faucet.*onboard/s.test(e.message));
+  assert.equal(await pub.getTransactionCount({ address: broke.address }), nonceBefore, 'nothing was broadcast');
+  assert.equal((await owner.getJob(BigInt(created.data.job_id))).status, 'Funded');
+});

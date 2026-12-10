@@ -12,6 +12,7 @@ import {
   type PublicClient,
   type Transport,
   type WalletClient,
+  formatEther,
 } from 'viem';
 import { agentEscrowAbi, mockUsdcAbi } from './artifacts.ts';
 import { FORBIDDEN_CHAIN_IDS, explorerTx, type NetworkConfig } from './networks.ts';
@@ -67,6 +68,18 @@ export interface Job {
 }
 
 export interface Milestone { index: number; amount: bigint; evidenceHash: Hex | null; released: boolean }
+
+/** Generous gas limit for any AgentSettle call (createJob with milestones is ~285k). Used only for the funds check. */
+const GAS_CHECK_LIMIT = 400_000n;
+const FAUCET_URL = 'https://portal.cdp.coinbase.com/products/faucet';
+
+/** Plain-language fix for a wallet that cannot pay the network fee. */
+export function noGasMessage(address: Address, balance: bigint, needed: bigint, testnet: boolean): string {
+  return `Wallet ${address} has ${formatEther(balance)} ETH, not enough to pay the network fee (about ${formatEther(needed)} ETH). ` +
+    (testnet
+      ? `Send it a little Base Sepolia test ETH: the Coinbase faucet (${FAUCET_URL}), or, for a provider agent, the buyer's owner can run: npm run owner -- onboard ${address}`
+      : 'Fund it with ETH on this network.');
+}
 
 export class AgentSettleError extends Error {
   code: string;
@@ -237,6 +250,16 @@ export class AgentSettleClient {
     return this.publicClient.readContract({ address: this.token, abi: mockUsdcAbi, functionName: 'allowance', args: [owner, this.escrow] });
   }
 
+  /** Whether `address` can pay for a typical AgentSettle transaction (e.g. a provider's deliver) at current fees. */
+  async gasCheck(address: Address): Promise<{ balance: bigint; needed: bigint; enough: boolean; message: string | null }> {
+    const est = await this.publicClient.estimateFeesPerGas();
+    const tip = est.maxPriorityFeePerGas > 0n ? est.maxPriorityFeePerGas : 1_000_000n;
+    const needed = (est.maxFeePerGas * 2n + tip) * GAS_CHECK_LIMIT;
+    const balance = await this.publicClient.getBalance({ address });
+    const enough = balance >= needed;
+    return { balance, needed, enough, message: enough ? null : noGasMessage(address, balance, needed, this.network.chainId !== 8453) };
+  }
+
   /** Has `owner` allowed `agent` to pay `provider` (createJobAsAgent)? */
   async isProviderAllowed(owner: Address, agent: Address, provider: Address): Promise<boolean> {
     return this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'providerAllowed', args: [owner, agent, provider] }) as Promise<boolean>;
@@ -277,12 +300,20 @@ export class AgentSettleClient {
     const est = await this.publicClient.estimateFeesPerGas();
     const tip = est.maxPriorityFeePerGas > 0n ? est.maxPriorityFeePerGas : 1_000_000n;
     let fees = { maxFeePerGas: est.maxFeePerGas * 2n + tip, maxPriorityFeePerGas: tip };
+    // A wallet without ETH fails deep inside fee estimation with an opaque error; say what is wrong and how to fix it.
+    const needed = fees.maxFeePerGas * GAS_CHECK_LIMIT;
+    const balance = await this.publicClient.getBalance({ address: wallet.account.address });
+    if (balance < needed) throw new AgentSettleError('InsufficientGas', noGasMessage(wallet.account.address, balance, needed, this.network.chainId !== 8453));
     let hash: Hex | undefined;
     for (let attempt = 0; ; attempt++) {
       try {
         hash = await wallet.writeContract({ ...(request as any), ...(this.dataSuffix ? { dataSuffix: this.dataSuffix } : {}), ...fees });
         break;
       } catch (e) {
+        if (/insufficient funds/i.test(String((e as any)?.shortMessage ?? (e as Error)?.message ?? e))) {
+          const bal = await this.publicClient.getBalance({ address: wallet.account.address });
+          throw new AgentSettleError('InsufficientGas', noGasMessage(wallet.account.address, bal, needed, this.network.chainId !== 8453));
+        }
         // An earlier transaction from this wallet holds the same nonce: re-send with 2x/4x/8x fees to replace it.
         if (!isReplaceable(e) || attempt >= 3) throw e;
         const mult = 2n ** BigInt(attempt + 1);
