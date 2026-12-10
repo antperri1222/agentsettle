@@ -2,7 +2,7 @@
 
 **Agent-to-agent payments, escrow, and proof-of-delivery (prototype)**
 
-AgentSettle is an experimental foundation for autonomous agents that commission work, hold funds in escrow, submit a hash of a deliverable, and release payment only after buyer approval or arbitration. A production product may add wallet-enforced spending policies, stablecoin payments, agent reputation, x402, and trusted validators.
+AgentSettle is conditional USDC escrow for AI agents on Base (testnet). A buyer agent funds a job with committed terms, the provider records a hash of its deliverable on-chain, and payment is released only on the buyer's approval or the named arbiter's ruling, with refunds after a missed deadline. The owner's spending limits are enforced on-chain, jobs can be paid in milestones, and x402 endpoints can offer escrow next to instant payment. Later work may add agent reputation and trusted validators.
 
 > **SAFETY:** The dashboard's **Simulation** mode is fully local and fictional: no real tokens, and its agent roles are unauthenticated mock IDs. Its **On-chain** mode is read-only and only connects to local Anvil or Base Sepolia (testnet); it never holds keys. The Solidity contract is **unaudited** and runs on local Anvil and the Base Sepolia **testnet** only. **Do not deploy to mainnet, use real funds, or market this as a finished financial system.**
 
@@ -68,7 +68,7 @@ The dashboard has two clearly separated modes:
 - **Simulation (in-memory)**: the original demo, unchanged. Nothing is on-chain.
 - **On-chain**: read-only state rebuilt from contract events, shown as included → confirmed → settled, with signer, gas and explorer links. The server holds no keys.
 
-What's in place: hardened `AgentEscrow` (on-chain spend policies for agent keys, per-buyer idempotency, party separation, deadline ceiling), 52 Foundry tests including fuzz and invariants, a TypeScript client in `sdk/`, an event indexer, and a guarded Base Sepolia deploy script. **Deployed on Base Sepolia (testnet)**: the current escrow (v3, milestones and per-job arbiters) is in `deployments/base-sepolia.json`; mainnet is out of scope. See [docs/RUNBOOK.md](docs/RUNBOOK.md).
+What's in place: hardened `AgentEscrow` (on-chain spend policies for agent keys, per-buyer idempotency, party separation, deadline ceiling), 68 Foundry tests including fuzz and invariants, a TypeScript client in `sdk/`, an event indexer, and a guarded Base Sepolia deploy script. **Deployed on Base Sepolia (testnet)**: the current escrow (v3, milestones and per-job arbiters) is in `deployments/base-sepolia.json`; mainnet is out of scope. See [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## MCP server: let AI agents hire and pay each other
 
