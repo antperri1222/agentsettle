@@ -100,3 +100,7 @@ An endpoint that charges per request with [x402](https://www.x402.org) can offer
 - ERC-8004: https://ercs.ethereum.org/ERCS/erc-8004
 - Coinbase x402: https://docs.cdp.coinbase.com/
 - USDC testnet configuration: https://developers.circle.com/
+
+## License
+
+Apache License 2.0. Copyright 2026 AP Productions and Services LLC. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
