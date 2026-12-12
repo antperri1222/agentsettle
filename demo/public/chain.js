@@ -29,7 +29,7 @@
   }
 
   function finPill(job, ev) {
-    const isTerminal = ev.type === 'PaymentReleased' || ev.type === 'JobRefunded';
+    const isTerminal = ev.type === 'PaymentReleased' || ev.type === 'JobRefunded' || ev.type === 'DisputeResolved';
     if (isTerminal && ev.finality === 'confirmed') return node('span', 'fin settled', 'SETTLED');
     return node('span', 'fin ' + ev.finality, ev.finality.toUpperCase());
   }
@@ -46,7 +46,11 @@
       const parts = j.milestones.map((m, i) => `${i + 1}: ${m.amount}${m.released ? ' ✓' : m.evidenceHash ? ' (delivered)' : ''}`);
       box.append(node('p', 'tiny muted', `Milestones ${j.milestonesPaid}/${j.milestones.length} paid · ${parts.join(' · ')} · in escrow ${j.remaining}`));
     }
-    if (j.payout && (j.status === 'Paid' || (j.milestones && j.milestones.length > 1))) box.append(node('p', 'tiny muted', `Provider received ${j.payout} · protocol fee ${j.fee}`));
+    if (j.payout && (j.status === 'Paid' || j.status === 'Split' || (j.milestones && j.milestones.length > 1))) box.append(node('p', 'tiny muted', `Provider received ${j.payout} · protocol fee ${j.fee}`));
+    if (j.ruling) {
+      const how = j.ruling.timedOut ? 'No ruling within 30 days: split evenly' : `Arbiter ruled ${j.ruling.providerShareBps / 100}% to the provider`;
+      box.append(node('p', 'tiny muted', `${how}${j.refunded ? ` · buyer refunded ${j.refunded}` : ''}${j.arbiterFee ? ` · arbiter fee ${j.arbiterFee}` : ''}`));
+    }
     const terms = node('div', 'tiny muted'); terms.append('terms ', node('span', 'mono', short(j.termsHash)));
     if (j.evidenceHash) { terms.append(' · evidence ', node('span', 'mono', short(j.evidenceHash))); }
     terms.append(` · deadline ${new Date(Number(j.deadline) * 1000).toLocaleString()}`);

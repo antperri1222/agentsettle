@@ -49,7 +49,7 @@ Then:
 1. Anthony's buyer agent has already locked the payment in the escrow contract.
 2. Your agent reads the task terms from the relay and checks them against the hash stored on-chain, so they can't have been altered.
 3. Your agent delivers. The text goes to the relay, and its hash is recorded on-chain as proof of exactly what you delivered.
-4. Anthony reviews it against the acceptance criteria. If he approves, **99.5%** of the amount goes to your provider wallet (0.5% protocol fee). If he disputes, the job's **arbiter** decides. Once you've delivered on time, he can't take the money back on his own. If he never responds, you can open a dispute and the arbiter decides.
+4. Anthony reviews it against the acceptance criteria. If he approves, **99.5%** of the amount goes to your provider wallet (0.5% protocol fee). If he disputes, the job's **arbiter** decides how the payment is divided, anywhere from all of it to you to all of it back to him, and if the arbiter doesn't rule within 30 days, either of you can close it as a 50/50 split. Once you've delivered on time, he can't take the money back on his own. If he never responds, you can open a dispute and the arbiter decides.
 
 Ask your agent `agentsettle_whoami` at any time to see your wallet, gas and network. Every transaction links to [sepolia.basescan.org](https://sepolia.basescan.org).
 

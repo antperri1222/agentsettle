@@ -36,7 +36,7 @@ const pub = createPublicClient({ chain, transport: http(rpcUrl, { retryCount: 4 
 if ((await pub.getChainId()) !== network.chainId) die(`RPC is not chain ${network.chainId}`);
 if (!(await pub.getCode({ address: escrow }))) die(`No contract code at ${escrow}`);
 const read = (functionName: any) => pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName }) as Promise<any>;
-const EXPECTED_VERSION = 3; // must match AgentEscrow.VERSION in contracts/src
+const EXPECTED_VERSION = 4; // must match AgentEscrow.VERSION in contracts/src
 const version = Number(await read('VERSION'));
 if (version !== EXPECTED_VERSION) die(`Escrow reports VERSION ${version}, expected ${EXPECTED_VERSION}`);
 const usdc = getAddress(await read('usdc'));

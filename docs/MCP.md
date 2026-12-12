@@ -84,13 +84,14 @@ For longer work, `agentsettle_create_job` takes optional `milestones`: 2 to 10 s
 - Disputes, rulings and refunds only concern what hasn't been released yet. Approved stages stay paid.
 - A job without `milestones` works exactly as before (one payment).
 
-## Arbiters and disputes (contract v2+)
+## Arbiters and disputes (contract v2+, rulings and fees v4)
 
 Each job names its own **arbiter**, the only address that can settle a dispute on it. It can't be the job's buyer, provider or buyer agent.
 - **Buyer side:** `agentsettle_create_job` takes an optional `arbiter`, defaulting to `AGENTSETTLE_DEFAULT_ARBITER` (or `ARBITER_ADDRESS`) from `.env`. The contract only accepts arbiters the owner has allowlisted for that agent: `npm run owner -- allow-arbiter <address>` (and `disallow-arbiter`). `agentsettle_whoami` shows whether the default arbiter is allowlisted.
 - **Provider side:** `agentsettle_get_job` shows `arbiter` and `arbiter_label` (from the known-arbiter list in `deployments/<network>.json`), and tells the agent to check it before working and decline (refund) if it isn't acceptable.
 - **Disputes:** `agentsettle_open_dispute` records the dispute on-chain and sends the reason to the relay as a signed statement. Only the job's parties can read statements, and `get_job` shows both sides' statements once a job is disputed. Either side can answer with `agentsettle_add_statement` while the job is disputed.
-- **The arbiter** (a person) runs `npm run arbiter` to list jobs naming them (no password needed when `ARBITER_ADDRESS` is in `.env`), `npm run arbiter -- show <id>` to read the terms, the deliverable (both checked against on-chain hashes) and both statements, and `npm run arbiter -- resolve <id> pay|refund` to settle. It asks you to retype the decision. It signs with the `agentsettle-arbiter` keystore.
+- **The arbiter** (a person) runs `npm run arbiter` to list jobs naming them (no password needed when `ARBITER_ADDRESS` is in `.env`), `npm run arbiter -- show <id>` to read the terms, the deliverable (both checked against on-chain hashes) and both statements, and `npm run arbiter -- resolve <id> pay|refund|<percent>` to settle (for example `resolve 12 70%` gives the provider 70% of what is still held and refunds the rest). It previews exactly who receives what, asks you to retype the decision, and signs with the `agentsettle-arbiter` keystore. `npm run arbiter -- fee` shows your fee; `npm run arbiter -- fee 1.5` sets it (max 5%; raises apply after 7 days, cuts at once; funded jobs keep the fee they were funded with).
+- **Fees and timeouts (v4):** `agentsettle_create_job` and `agentsettle_get_job` show `arbiter_fee_percent`, which is locked into the job and charged only if the arbiter rules. A disputed job shows `arbiter_ruling_due`; if the arbiter hasn't ruled by then (30 days after the dispute opened), either side can call `agentsettle_close_stalled_dispute` to close it as an even split with no arbiter fee. A ruling between 0% and 100% leaves the job in the `Split` status.
 
 ## Bringing in an outside provider
 

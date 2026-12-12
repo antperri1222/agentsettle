@@ -12,7 +12,10 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
  *      v2: every job names its own arbiter, fixed at creation, so disputes can be settled by a third party both sides
  *      can see before any work starts (the provider can decline a job by refunding it). The arbiter can never be the
  *      buyer, the buyer's agent or the provider. Agents may only name arbiters their owner has allowlisted.
- *      Trust assumption: a named arbiter that never acts leaves a disputed job frozen (see docs/THREAT_MODEL.md).
+ *      v4: rulings can split the disputed remainder (providerShareBps, 0..10000), arbiters can charge a fee they
+ *      publish on-chain (capped at MAX_ARBITER_FEE_BPS; increases take ARBITER_FEE_DELAY to apply; the fee in effect
+ *      is snapshotted into each job when it is funded and taken only when the arbiter rules), and a dispute the arbiter
+ *      has not ruled on within ARBITER_TIMEOUT can be closed by either party as an even split with no arbiter fee.
  *      v3: a job can be split into up to MAX_MILESTONES milestones (e.g. 30% draft, 70% final). The provider delivers
  *      and the buyer approves one milestone at a time, and each approval releases that milestone's amount. A dispute,
  *      refund or ruling only ever concerns what has not been released yet. A one-milestone job behaves exactly like v2.
@@ -36,7 +39,8 @@ contract AgentEscrow is ReentrancyGuard {
         Delivered,
         Disputed,
         Paid,
-        Refunded
+        Refunded,
+        Split // v4: a ruling (or a timed-out dispute) divided the remainder between provider and buyer
     }
 
     struct Job {
@@ -46,6 +50,8 @@ contract AgentEscrow is ReentrancyGuard {
         uint8 milestoneCount; // packed into the same slot as buyer/deadline/status
         uint8 milestonesPaid; // index of the current milestone while the job is open
         address provider;
+        uint16 arbiterFeeBps; // v4: the arbiter's fee when the job was funded (packed with provider)
+        uint64 disputedAt; // v4: when the open dispute started (0 if none)
         address agent; // optional delegated key that may act for the buyer (approve / dispute / refundExpired)
         address arbiter; // the only address that can resolve a dispute on this job
         uint256 amount; // total, token base units (6 decimals for USDC)
@@ -65,7 +71,11 @@ contract AgentEscrow is ReentrancyGuard {
 
     uint64 public constant MAX_DURATION = 90 days;
     uint16 public constant MAX_FEE_BPS = 1000; // 10%
-    uint8 public constant VERSION = 3;
+    uint8 public constant VERSION = 4;
+    uint16 public constant MAX_ARBITER_FEE_BPS = 500; // 5%
+    uint64 public constant ARBITER_FEE_DELAY = 7 days;
+    uint64 public constant ARBITER_TIMEOUT = 30 days;
+    uint16 public constant TIMEOUT_PROVIDER_SHARE_BPS = 5000;
     uint8 public constant MAX_MILESTONES = 10;
 
     IERC20 public immutable usdc;
@@ -86,6 +96,15 @@ contract AgentEscrow is ReentrancyGuard {
     mapping(address => mapping(address => mapping(address => bool))) public providerAllowed;
     /// @notice owner => agent => arbiter => allowed
     mapping(address => mapping(address => mapping(address => bool))) public arbiterAllowed;
+    /// @notice An arbiter's published fee. Increases wait ARBITER_FEE_DELAY; decreases apply at once.
+    struct ArbiterFee {
+        uint16 current;
+        uint16 pending;
+        uint64 effectiveAt; // when `pending` replaces `current` (0 = nothing pending)
+    }
+
+    mapping(address => ArbiterFee) internal _arbiterFees;
+
     /// @notice owner => agent => utc day index => amount authorised that day (refunds do not restore budget)
     mapping(address => mapping(address => mapping(uint256 => uint256))) public spentPerDay;
 
@@ -105,6 +124,7 @@ contract AgentEscrow is ReentrancyGuard {
     error PerJobCapExceeded();
     error DailyCapExceeded();
     error InvalidMilestones();
+    error ArbiterTimeoutNotReached();
 
     event JobCreated(
         uint256 indexed id,
@@ -125,6 +145,19 @@ contract AgentEscrow is ReentrancyGuard {
         uint256 indexed id, uint256 indexed milestone, uint256 providerPayout, uint256 protocolFee, address by
     );
     event DisputeOpened(uint256 indexed id, address indexed by);
+    /// @notice A dispute was closed by the arbiter's ruling, or as an even split after ARBITER_TIMEOUT (timedOut).
+    ///         Amounts cover the unreleased remainder only. Replaces PaymentReleased/JobRefunded for rulings.
+    event DisputeResolved(
+        uint256 indexed id,
+        uint16 providerShareBps,
+        uint256 providerPayout,
+        uint256 protocolFee,
+        uint256 buyerRefund,
+        uint256 arbiterFee,
+        bool timedOut,
+        address indexed by
+    );
+    event ArbiterFeeSet(address indexed arbiter, uint16 feeBps, uint64 effectiveAt);
     /// @notice Final release: the job is Paid. Amounts cover only this release (earlier milestones emitted MilestoneReleased).
     event PaymentReleased(uint256 indexed id, uint256 providerPayout, uint256 protocolFee, address indexed by);
     /// @notice The unreleased remainder went back to the buyer.
@@ -175,6 +208,32 @@ contract AgentEscrow is ReentrancyGuard {
         return job.amount - job.released;
     }
 
+    /// @notice The fee `arbiter` charges on jobs funded now (basis points of the disputed remainder, taken on a ruling).
+    function arbiterFeeBps(address arbiter) public view returns (uint16) {
+        ArbiterFee memory f = _arbiterFees[arbiter];
+        return (f.effectiveAt != 0 && block.timestamp >= f.effectiveAt) ? f.pending : f.current;
+    }
+
+    /// @notice The fee in effect now, plus any scheduled increase and when it applies.
+    function arbiterFeeSchedule(address arbiter) external view returns (uint16 current, uint16 pending, uint64 effectiveAt) {
+        ArbiterFee memory f = _arbiterFees[arbiter];
+        if (f.effectiveAt != 0 && block.timestamp >= f.effectiveAt) return (f.pending, 0, 0);
+        return (f.current, f.pending, f.effectiveAt);
+    }
+
+    /// @notice How a ruling of `providerShareBps` would divide `amount` held under a job with `arbiterFeeBps_`.
+    function quoteRuling(uint256 amount, uint16 providerShareBps, uint16 arbiterFeeBps_)
+        public
+        view
+        returns (uint256 providerPayout, uint256 protocolFee, uint256 buyerRefund, uint256 arbiterFee)
+    {
+        arbiterFee = (amount * arbiterFeeBps_) / 10_000;
+        uint256 rest = amount - arbiterFee;
+        uint256 providerGross = (rest * providerShareBps) / 10_000;
+        buyerRefund = rest - providerGross;
+        (providerPayout, protocolFee) = quote(providerGross);
+    }
+
     function dayIndex(uint256 timestamp) public pure returns (uint256) {
         return timestamp / 1 days;
     }
@@ -212,6 +271,22 @@ contract AgentEscrow is ReentrancyGuard {
         if (arbiter == address(0) || arbiter == msg.sender || arbiter == agent) revert InvalidAddress();
         arbiterAllowed[msg.sender][agent][arbiter] = allowed;
         emit ArbiterAllowlistSet(msg.sender, agent, arbiter, allowed);
+    }
+
+    /// @notice An arbiter publishes its fee for future jobs. Lower takes effect now; higher after ARBITER_FEE_DELAY.
+    ///         Jobs already funded keep the fee they were funded with.
+    function setArbiterFee(uint16 feeBps_) external {
+        if (feeBps_ > MAX_ARBITER_FEE_BPS) revert InvalidAmount();
+        uint16 effective = arbiterFeeBps(msg.sender);
+        uint64 effectiveAt;
+        if (feeBps_ <= effective) {
+            _arbiterFees[msg.sender] = ArbiterFee(feeBps_, 0, 0);
+            effectiveAt = uint64(block.timestamp);
+        } else {
+            effectiveAt = uint64(block.timestamp) + ARBITER_FEE_DELAY;
+            _arbiterFees[msg.sender] = ArbiterFee(effective, feeBps_, effectiveAt);
+        }
+        emit ArbiterFeeSet(msg.sender, feeBps_, effectiveAt);
     }
 
     // ─────────────────────────── funding ───────────────────────────
@@ -292,6 +367,7 @@ contract AgentEscrow is ReentrancyGuard {
         job.provider = provider;
         job.agent = agent;
         job.arbiter = arbiter;
+        job.arbiterFeeBps = arbiterFeeBps(arbiter);
         job.amount = amount;
         job.termsHash = termsHash;
         job.clientRef = clientRef;
@@ -354,15 +430,28 @@ contract AgentEscrow is ReentrancyGuard {
         if (!_isBuyerSide(job) && msg.sender != job.provider) revert Forbidden();
         if (job.status != Status.Funded && job.status != Status.Delivered) revert InvalidState();
         job.status = Status.Disputed;
+        job.disputedAt = uint64(block.timestamp);
         emit DisputeOpened(id, msg.sender);
     }
 
-    function resolve(uint256 id, bool payProvider) external nonReentrant {
+    /// @notice The job's arbiter rules on a dispute: `providerShareBps` of the unreleased remainder (after the
+    ///         arbiter's fee) goes to the provider, the rest back to the buyer. 10000 = pay in full, 0 = refund in full.
+    function resolve(uint256 id, uint16 providerShareBps) external nonReentrant {
         Job storage job = _jobs[id];
         if (job.arbiter == address(0) || msg.sender != job.arbiter) revert Forbidden();
         if (job.status != Status.Disputed) revert InvalidState();
-        if (payProvider) _pay(id, job);
-        else _refund(id, job);
+        if (providerShareBps > 10_000) revert InvalidAmount();
+        _settleDispute(id, job, providerShareBps, job.arbiterFeeBps, false);
+    }
+
+    /// @notice If the arbiter has not ruled ARBITER_TIMEOUT after the dispute opened, either party can close it as
+    ///         an even split. The arbiter earns no fee.
+    function resolveTimedOut(uint256 id) external nonReentrant {
+        Job storage job = _jobs[id];
+        if (!_isBuyerSide(job) && msg.sender != job.provider) revert Forbidden();
+        if (job.status != Status.Disputed) revert InvalidState();
+        if (block.timestamp < uint256(job.disputedAt) + ARBITER_TIMEOUT) revert ArbiterTimeoutNotReached();
+        _settleDispute(id, job, TIMEOUT_PROVIDER_SHARE_BPS, 0, true);
     }
 
     /// @notice Buyer side can reclaim the unreleased remainder when the provider did not deliver before the deadline.
@@ -392,6 +481,21 @@ contract AgentEscrow is ReentrancyGuard {
         emit PaymentReleased(id, payout, fee, msg.sender);
         usdc.safeTransfer(job.provider, payout);
         if (fee != 0) usdc.safeTransfer(treasury, fee);
+    }
+
+    /// @dev Divides everything still held: arbiter fee first, then provider share (minus protocol fee) and buyer refund.
+    function _settleDispute(uint256 id, Job storage job, uint16 providerShareBps, uint16 feeBps_, bool timedOut) internal {
+        uint256 amount = job.amount - job.released;
+        (uint256 payout, uint256 fee, uint256 refund, uint256 arbiterFee) = quoteRuling(amount, providerShareBps, feeBps_);
+        // Effects before interactions.
+        job.status = providerShareBps == 10_000 ? Status.Paid : providerShareBps == 0 ? Status.Refunded : Status.Split;
+        job.released = job.amount;
+        if (providerShareBps == 10_000) job.milestonesPaid = job.milestoneCount;
+        emit DisputeResolved(id, providerShareBps, payout, fee, refund, arbiterFee, timedOut, msg.sender);
+        if (payout != 0) usdc.safeTransfer(job.provider, payout);
+        if (fee != 0) usdc.safeTransfer(treasury, fee);
+        if (refund != 0) usdc.safeTransfer(job.buyer, refund);
+        if (arbiterFee != 0) usdc.safeTransfer(job.arbiter, arbiterFee);
     }
 
     /// @dev Returns everything still held to the buyer. Milestones already released stay with the provider.

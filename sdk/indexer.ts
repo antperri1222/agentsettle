@@ -43,7 +43,7 @@ export interface IndexedJob {
   clientRef: Hex;
   evidenceHash: Hex | null;
   status: JobStatus;
-  /** True once the terminal (Paid/Refunded) event has reached the confirmation threshold. */
+  /** True once the terminal (Paid/Refunded/Split) event has reached the confirmation threshold. */
   settled: boolean;
   /** Total paid to the provider so far (all released milestones), or null if nothing was released. */
   payout: string | null;
@@ -54,6 +54,12 @@ export interface IndexedJob {
   milestonesPaid: number;
   /** Amount still held in escrow. */
   remaining: string;
+  /** Returned to the buyer (refund or the buyer's part of a ruling), or null. */
+  refunded: string | null;
+  /** Paid to the arbiter for a ruling (v4), or null. */
+  arbiterFee: string | null;
+  /** How a dispute ended (v4): the provider's share in basis points, and whether it timed out without a ruling. */
+  ruling: { providerShareBps: number; timedOut: boolean } | null;
   events: IndexedEvent[];
 }
 
@@ -309,7 +315,7 @@ export class EscrowIndexer {
             termsHash: a.termsHash, clientRef: a.clientRef, evidenceHash: null, status: 'Funded', settled: false,
             payout: null, fee: null, totalGasCostWei: '0', events: [],
             milestones: [{ amount: formatUsdcUnits(a.amount), evidenceHash: null, released: false }], milestonesPaid: 0,
-            remaining: formatUsdcUnits(a.amount),
+            remaining: formatUsdcUnits(a.amount), refunded: null, arbiterFee: null, ruling: null,
           };
           ev.detail = { amount: formatUsdcUnits(a.amount), viaAgent: job.agent ? 'yes' : 'no' };
           map.set(id, job);
@@ -354,8 +360,27 @@ export class EscrowIndexer {
           }
           break;
         case 'JobRefunded':
-          if (job) { job.status = 'Refunded'; job.settled = isCommitted; job.remaining = '0'; ev.detail = { amount: formatUsdcUnits(log.args.amount) }; }
+          if (job) { job.status = 'Refunded'; job.settled = isCommitted; job.remaining = '0'; job.refunded = formatUsdcUnits(log.args.amount); ev.detail = { amount: formatUsdcUnits(log.args.amount) }; }
           break;
+        case 'DisputeResolved': {
+          if (!job) break;
+          const a = log.args;
+          const share = Number(a.providerShareBps);
+          job.status = share === 10_000 ? 'Paid' : share === 0 ? 'Refunded' : 'Split';
+          job.settled = isCommitted;
+          if (share === 10_000) { for (const m of job.milestones) m.released = true; job.milestonesPaid = job.milestones.length; }
+          if (a.providerPayout > 0n || a.protocolFee > 0n) addRelease(job, a.providerPayout, a.protocolFee);
+          job.refunded = a.buyerRefund > 0n ? formatUsdcUnits(a.buyerRefund) : job.refunded;
+          job.arbiterFee = a.arbiterFee > 0n ? formatUsdcUnits(a.arbiterFee) : null;
+          job.ruling = { providerShareBps: share, timedOut: Boolean(a.timedOut) };
+          job.remaining = '0';
+          ev.detail = {
+            ruling: a.timedOut ? 'no ruling within 30 days: split evenly' : `${share / 100}% to the provider`,
+            providerPayout: formatUsdcUnits(a.providerPayout), protocolFee: formatUsdcUnits(a.protocolFee),
+            buyerRefund: formatUsdcUnits(a.buyerRefund), ...(a.arbiterFee > 0n ? { arbiterFee: formatUsdcUnits(a.arbiterFee) } : {}),
+          };
+          break;
+        }
         default:
           continue; // policy events are not job events
       }

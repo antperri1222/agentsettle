@@ -19,6 +19,10 @@ contract EscrowHandler is Test {
     uint256 public ghostFees;
     uint256 public ghostRefunded;
     uint256 public ghostFunded;
+    uint256 public ghostArbiterFees;
+    uint256 public splitRulings; // v4 coverage counters
+    uint256 public timedOutCloses;
+    uint256 public feeRulings;
     uint256 public payCount;
     uint256 public refundCount;
     mapping(uint256 => uint8) public settledCount; // id => number of terminal transitions observed
@@ -86,8 +90,28 @@ contract EscrowHandler is Test {
         try escrow.dispute(id) {} catch {}
     }
 
-    function resolve(uint256 seed, uint256 whoSeed, bool pay) external {
-        _settle(seed, whoSeed, 1, pay);
+    uint16 internal nextShare;
+
+    /// v4: any split from 0% to 100% (sometimes out of range, which must revert).
+    function resolve(uint256 seed, uint256 whoSeed, uint16 shareSeed) external {
+        nextShare = uint16(bound(shareSeed, 0, 10_200));
+        _settle(seed, whoSeed, 1, false);
+    }
+
+    /// v4: closing a dispute the arbiter never ruled on (only after ARBITER_TIMEOUT).
+    function resolveTimedOut(uint256 seed, uint256 whoSeed) external {
+        if (whoSeed % 3 != 0) vm.warp(block.timestamp + 30 days); // usually let the arbiter's window run out first
+        _settle(seed, whoSeed, 4, false);
+    }
+
+    /// v4: the arbiter changes its published fee (sometimes above the cap, which must revert).
+    function setArbiterFee(uint16 feeSeed, uint256 whoSeed) external {
+        vm.prank(_who(whoSeed, arbiter));
+        try escrow.setArbiterFee(uint16(bound(feeSeed, 0, 600))) {} catch {}
+    }
+
+    function warpLong(uint32 secs) external {
+        vm.warp(block.timestamp + bound(secs, 1 days, 31 days));
     }
 
     function refundExpired(uint256 seed, uint256 whoSeed) external {
@@ -111,7 +135,7 @@ contract EscrowHandler is Test {
             (uint256[] memory ms,) = escrow.getMilestones(id);
             amount = ms[before.milestonesPaid]; // an approval moves only the current milestone
         }
-        address intended = kind == 1 ? arbiter : kind == 3 ? provider : buyer;
+        address intended = kind == 1 ? arbiter : kind == 3 ? provider : kind == 4 ? (whoSeed % 2 == 0 ? buyer : provider) : buyer;
         address caller = _who(whoSeed, intended);
         vm.prank(caller);
         bool ok;
@@ -121,7 +145,11 @@ contract EscrowHandler is Test {
                 pay = true;
             } catch {}
         } else if (kind == 1) {
-            try escrow.resolve(id, pay) {
+            try escrow.resolve(id, nextShare) {
+                ok = true;
+            } catch {}
+        } else if (kind == 4) {
+            try escrow.resolveTimedOut(id) {
                 ok = true;
             } catch {}
         } else if (kind == 2) {
@@ -137,7 +165,22 @@ contract EscrowHandler is Test {
         }
         if (!ok) return;
         AgentEscrow.Status after_ = escrow.getJob(id).status;
-        if (after_ == AgentEscrow.Status.Paid || after_ == AgentEscrow.Status.Refunded) settledCount[id]++;
+        if (after_ == AgentEscrow.Status.Paid || after_ == AgentEscrow.Status.Refunded || after_ == AgentEscrow.Status.Split) {
+            settledCount[id]++;
+        }
+        if (kind == 1 || kind == 4) {
+            (uint256 p, uint256 f, uint256 r, uint256 a) = kind == 1
+                ? escrow.quoteRuling(amount, nextShare, before.arbiterFeeBps)
+                : escrow.quoteRuling(amount, 5000, 0);
+            ghostPaidOut += p;
+            ghostFees += f;
+            ghostRefunded += r;
+            ghostArbiterFees += a;
+            if (after_ == AgentEscrow.Status.Split && kind == 1) splitRulings++;
+            if (kind == 4) timedOutCloses++;
+            if (a > 0) feeRulings++;
+            return;
+        }
         if (pay) {
             (uint256 payout, uint256 fee) = escrow.quote(amount);
             ghostPaidOut += payout;
@@ -167,6 +210,10 @@ contract AgentEscrowInvariantTest is Test {
         token.mint(buyer, START);
         vm.prank(buyer);
         token.approve(address(escrow), type(uint256).max);
+        // The arbiter charges 2% from the start, so rulings exercise the fee path; the handler changes it at times.
+        vm.prank(arbiter);
+        escrow.setArbiterFee(200);
+        vm.warp(block.timestamp + 7 days);
         handler = new EscrowHandler(escrow, token, buyer, provider, arbiter);
         targetContract(address(handler));
     }
@@ -188,9 +235,9 @@ contract AgentEscrowInvariantTest is Test {
     /// No value is created or destroyed across all participants.
     function invariant_totalConservation() public view {
         uint256 sum = token.balanceOf(buyer) + token.balanceOf(provider) + token.balanceOf(treasury)
-            + token.balanceOf(address(escrow));
+            + token.balanceOf(arbiter) + token.balanceOf(address(escrow));
         assertEq(sum, START);
-        assertEq(token.balanceOf(arbiter), 0);
+        assertEq(token.balanceOf(arbiter), handler.ghostArbiterFees());
     }
 
     /// Ledger matches ghost accounting from successful calls.
@@ -200,6 +247,7 @@ contract AgentEscrowInvariantTest is Test {
         assertEq(
             token.balanceOf(address(escrow)),
             handler.ghostFunded() - handler.ghostPaidOut() - handler.ghostFees() - handler.ghostRefunded()
+                - handler.ghostArbiterFees()
         );
     }
 
@@ -210,8 +258,21 @@ contract AgentEscrowInvariantTest is Test {
             AgentEscrow.Job memory j = escrow.getJob(id);
             assertLe(j.released, j.amount);
             assertLe(j.milestonesPaid, j.milestoneCount);
-            if (j.status == AgentEscrow.Status.Paid) assertEq(j.released, j.amount);
+            if (j.status == AgentEscrow.Status.Paid || j.status == AgentEscrow.Status.Split) assertEq(j.released, j.amount);
+            assertLe(j.arbiterFeeBps, escrow.MAX_ARBITER_FEE_BPS());
+            if (j.status == AgentEscrow.Status.Disputed) assertGt(j.disputedAt, 0);
         }
+    }
+
+    uint256 internal totSplit;
+    uint256 internal totTimeout;
+    uint256 internal totFee;
+
+    function afterInvariant() public {
+        totSplit += handler.splitRulings();
+        totTimeout += handler.timedOutCloses();
+        totFee += handler.feeRulings();
+        emit log_named_string("v4 paths hit (split rulings / timed-out closes / rulings with a fee)", string.concat(vm.toString(handler.splitRulings()), " / ", vm.toString(handler.timedOutCloses()), " / ", vm.toString(handler.feeRulings())));
     }
 
     /// Each job settles at most once.

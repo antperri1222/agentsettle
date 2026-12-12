@@ -78,8 +78,8 @@ after(async () => {
 test('each role exposes only its own tools; nothing can move tokens, change policy or export keys', async () => {
   const b = (await buyer.listTools()).tools.map((t) => t.name).sort();
   const p = (await provider.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(b, ['agentsettle_add_statement', 'agentsettle_approve_payment', 'agentsettle_create_job', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_pay_x402_request', 'agentsettle_reclaim_expired', 'agentsettle_review_delivery', 'agentsettle_tx_status', 'agentsettle_whoami']);
-  assert.deepEqual(p, ['agentsettle_add_statement', 'agentsettle_deliver', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_refund_buyer', 'agentsettle_tx_status', 'agentsettle_whoami']);
+  assert.deepEqual(b, ['agentsettle_add_statement', 'agentsettle_approve_payment', 'agentsettle_close_stalled_dispute', 'agentsettle_create_job', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_pay_x402_request', 'agentsettle_reclaim_expired', 'agentsettle_review_delivery', 'agentsettle_tx_status', 'agentsettle_whoami']);
+  assert.deepEqual(p, ['agentsettle_add_statement', 'agentsettle_close_stalled_dispute', 'agentsettle_deliver', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_refund_buyer', 'agentsettle_tx_status', 'agentsettle_whoami']);
   for (const t of [...(await buyer.listTools()).tools, ...(await provider.listTools()).tools]) {
     assert.doesNotMatch(t.name, /transfer|export|private|policy|allowance|withdraw/i);
   }
@@ -409,4 +409,47 @@ test('a provider wallet with no ETH: the buyer is warned at job creation, and de
   await assert.rejects(brokeClient.deliver(BigInt(created.data.job_id), `0x${'11'.repeat(32)}`), (e: any) => e.code === 'InsufficientGas' && /0 ETH.*faucet.*onboard/s.test(e.message));
   assert.equal(await pub.getTransactionCount({ address: broke.address }), nonceBefore, 'nothing was broadcast');
   assert.equal((await owner.getJob(BigInt(created.data.job_id))).status, 'Funded');
+});
+
+// Runs last: it moves the chain clock 30 days forward.
+test('v4: a dispute the arbiter never rules on can be closed as an even split after 30 days; the dashboard indexer shows it', async () => {
+  const { EscrowIndexer } = await import('../../sdk/indexer.ts');
+  const pub = localPublicClient(d.rpcUrl);
+  const created = await call(buyer, 'agentsettle_create_job', { provider: d.roles.providerAgent, amount_usdc: '0.4', description: 'Work that ends in a stalled dispute', acceptance_criteria: ['anything'] });
+  assert.equal(created.isError, false, JSON.stringify(created.data));
+  assert.equal(created.data.arbiter_fee_percent, 0);
+  const id = Number(created.data.job_id);
+  await call(provider, 'agentsettle_deliver', { job_id: id, content: 'Some work' });
+  await call(buyer, 'agentsettle_open_dispute', { job_id: id, reason: 'The work does not meet the criteria at all.' });
+
+  const early = await call(provider, 'agentsettle_close_stalled_dispute', { job_id: id });
+  assert.equal(early.data.error, 'ArbiterTimeoutNotReached');
+  const view = await call(provider, 'agentsettle_get_job', { job_id: id });
+  assert.ok(view.data.arbiter_ruling_due);
+  assert.match(view.data.next_actions[0], /if there is no ruling by .* either side can close it as an even split/);
+
+  await pub.request({ method: 'evm_increaseTime' as any, params: [30 * 86_400] as any });
+  await pub.request({ method: 'evm_mine' as any, params: [] as any });
+  const later = await call(provider, 'agentsettle_get_job', { job_id: id });
+  assert.match(later.data.next_actions[0], /^agentsettle_close_stalled_dispute/);
+
+  const closed = await call(provider, 'agentsettle_close_stalled_dispute', { job_id: id });
+  assert.equal(closed.isError, false, JSON.stringify(closed.data));
+  assert.equal(closed.data.status, 'Split');
+  assert.equal(closed.data.buyer_refunded_usdc, '0.2');
+  assert.equal(closed.data.provider_received_usdc, '0.199');
+  assert.equal(closed.data.protocol_fee_usdc, '0.001');
+  const after = await call(buyer, 'agentsettle_get_job', { job_id: id });
+  assert.equal(after.data.status, 'Split');
+  assert.deepEqual(after.data.next_actions, ['none: settled']);
+
+  const idx = new EscrowIndexer(pub, NETWORKS.anvil, d.escrow, BigInt(d.deployBlock));
+  await idx.poll();
+  const ij = idx.jobs().find((j) => j.id === String(id))!;
+  assert.equal(ij.status, 'Split');
+  assert.deepEqual(ij.ruling, { providerShareBps: 5000, timedOut: true });
+  assert.equal(ij.refunded, '0.2');
+  assert.equal(ij.payout, '0.199');
+  assert.equal(ij.remaining, '0');
+  assert.deepEqual(await idx.reconcile(), [], 'event-derived status matches contract storage, Split included');
 });

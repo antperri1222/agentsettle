@@ -62,7 +62,7 @@ contract ReentrantToken is ERC20 {
             bytes memory data;
             if (m == 1) data = abi.encodeCall(AgentEscrow.approve, (targetId));
             else if (m == 2) data = abi.encodeCall(AgentEscrow.providerRefund, (targetId));
-            else data = abi.encodeCall(AgentEscrow.resolve, (targetId, true));
+            else data = abi.encodeCall(AgentEscrow.resolve, (targetId, uint16(10_000)));
             (bool ok, bytes memory ret) = address(target).call(data);
             require(!ok, "reentrancy succeeded");
             lastRevert = ret;
@@ -177,9 +177,9 @@ contract AgentEscrowTest is Test {
         escrow.dispute(id);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
         vm.prank(buyer);
-        escrow.resolve(id, false);
+        escrow.resolve(id, 0);
         vm.prank(arbiter);
-        escrow.resolve(id, false);
+        escrow.resolve(id, 0);
         assertEq(token.balanceOf(buyer), START);
     }
 
@@ -188,7 +188,7 @@ contract AgentEscrowTest is Test {
         vm.prank(provider);
         escrow.dispute(id);
         vm.prank(arbiter);
-        escrow.resolve(id, true);
+        escrow.resolve(id, 10_000);
         assertEq(token.balanceOf(provider), 4_975_000);
         assertEq(token.balanceOf(treasury), 25_000);
     }
@@ -243,7 +243,7 @@ contract AgentEscrowTest is Test {
             escrow.dispute(id);
             vm.prank(arbiter);
             vm.expectRevert(AgentEscrow.InvalidState.selector);
-            escrow.resolve(id, true);
+            escrow.resolve(id, 10_000);
             vm.prank(provider);
             vm.expectRevert(AgentEscrow.InvalidState.selector);
             escrow.providerRefund(id);
@@ -259,9 +259,9 @@ contract AgentEscrowTest is Test {
         vm.prank(buyer);
         escrow.dispute(id);
         vm.startPrank(arbiter);
-        escrow.resolve(id, false);
+        escrow.resolve(id, 0);
         vm.expectRevert(AgentEscrow.InvalidState.selector);
-        escrow.resolve(id, true);
+        escrow.resolve(id, 10_000);
         vm.stopPrank();
     }
 
@@ -282,7 +282,7 @@ contract AgentEscrowTest is Test {
         vm.expectRevert(AgentEscrow.Forbidden.selector);
         escrow.dispute(id);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
-        escrow.resolve(id, true);
+        escrow.resolve(id, 10_000);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
         escrow.providerRefund(id);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
@@ -301,7 +301,7 @@ contract AgentEscrowTest is Test {
         uint256 id = _delivered();
         vm.startPrank(arbiter);
         vm.expectRevert(AgentEscrow.InvalidState.selector);
-        escrow.resolve(id, true);
+        escrow.resolve(id, 10_000);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
         escrow.approve(id);
         vm.stopPrank();
@@ -313,10 +313,10 @@ contract AgentEscrowTest is Test {
         escrow.approve(999);
         vm.prank(arbiter);
         vm.expectRevert(AgentEscrow.Forbidden.selector); // v2: no job, so no arbiter for it
-        escrow.resolve(999, true);
+        escrow.resolve(999, 10_000);
         vm.prank(address(0));
         vm.expectRevert(AgentEscrow.Forbidden.selector); // the zero address is never an arbiter
-        escrow.resolve(999, true);
+        escrow.resolve(999, 10_000);
         // address(0) can never act: no real signer controls it
         vm.prank(address(0));
         vm.expectRevert(AgentEscrow.InvalidState.selector);
@@ -637,7 +637,7 @@ contract AgentEscrowTest is Test {
             vm.prank(buyer);
             escrow.dispute(id);
             vm.prank(arbiter);
-            escrow.resolve(id, pay);
+            escrow.resolve(id, pay ? 10_000 : 0);
         } else if (pay) {
             vm.prank(buyer);
             escrow.approve(id);
@@ -664,7 +664,7 @@ contract AgentEscrowTest is Test {
         vm.expectRevert(AgentEscrow.Forbidden.selector);
         escrow.approve(id);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
-        escrow.resolve(id, true);
+        escrow.resolve(id, 10_000);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
         escrow.providerRefund(id);
         vm.stopPrank();
@@ -697,7 +697,7 @@ contract AgentEscrowTest is Test {
         vm.prank(buyer);
         uint256 id = escrow.createJob(provider, arbiter, _m(FIVE_USDC), dl, TERMS, ref);
         assertEq(escrow.getJob(id).arbiter, arbiter);
-        assertEq(escrow.VERSION(), 3);
+        assertEq(escrow.VERSION(), 4);
     }
 
     function testArbiterMustBeAThirdParty() public {
@@ -725,23 +725,23 @@ contract AgentEscrowTest is Test {
 
         vm.prank(arbiter);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
-        escrow.resolve(b, true); // not b's arbiter
+        escrow.resolve(b, 10_000); // not b's arbiter
         vm.prank(otherArbiter);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
-        escrow.resolve(a, true); // not a's arbiter
+        escrow.resolve(a, 10_000); // not a's arbiter
 
         vm.prank(otherArbiter);
-        escrow.resolve(b, false);
+        escrow.resolve(b, 0);
         assertEq(uint8(_status(b)), uint8(AgentEscrow.Status.Refunded));
         vm.prank(arbiter);
-        escrow.resolve(a, true);
+        escrow.resolve(a, 10_000);
         assertEq(uint8(_status(a)), uint8(AgentEscrow.Status.Paid));
     }
 
     function testResolveOnUnknownJobIsForbidden() public {
         vm.prank(arbiter);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
-        escrow.resolve(999, true);
+        escrow.resolve(999, 10_000);
     }
 
     function testAgentCanOnlyNameAllowlistedArbiters() public {
@@ -843,7 +843,7 @@ contract AgentEscrowTest is Test {
 
         uint256 buyerBefore = token.balanceOf(buyer);
         vm.prank(arbiter);
-        escrow.resolve(id, false);
+        escrow.resolve(id, 0);
         assertEq(token.balanceOf(buyer) - buyerBefore, 3_500_000, "only the unreleased 70% comes back");
         assertEq(token.balanceOf(provider), 1_492_500, "the approved draft stays paid");
         assertEq(token.balanceOf(address(escrow)), 0);
@@ -864,7 +864,7 @@ contract AgentEscrowTest is Test {
         vm.prank(provider);
         escrow.dispute(id); // buyer went quiet before milestone 2 was even delivered
         vm.prank(arbiter);
-        escrow.resolve(id, true);
+        escrow.resolve(id, 10_000);
         assertEq(token.balanceOf(provider), 4_975_000);
         assertEq(token.balanceOf(treasury), 25_000);
         AgentEscrow.Job memory j = escrow.getJob(id);

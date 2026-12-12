@@ -35,10 +35,11 @@ Implemented and tested (`npm run test:all`):
 - **Server holds no keys**: dashboard chain mode is read-only, and state comes from indexed events reconciled against storage.
 
 ## Known limitations (open)
-- **Arbiter power**: a job's arbiter can pay or refund that job once it is disputed; there is no appeal. A compromised arbiter key can misdirect the disputed jobs that name it (only those). Owners can stop agents naming it with `disallow-arbiter`; existing jobs keep their arbiter.
-- **Unresponsive arbiter**: a disputed job stays frozen until its arbiter acts. There is no timeout yet.
+- **Arbiter power**: once a job is disputed, its arbiter divides what is still held between the provider and the buyer, anywhere from 0% to 100% (v4), and takes the fee that was locked into the job when it was funded. It cannot send funds anywhere else, touch other jobs, or change its fee on jobs already funded. There is no appeal. A compromised arbiter key can misdirect the disputed jobs that name it (only those). Owners can stop agents naming it with `disallow-arbiter`; existing jobs keep their arbiter.
+- **Arbiter fees (v4)**: each arbiter publishes its fee on-chain (at most 5%). Raises take 7 days to apply, so an arbiter cannot raise its fee just before a job is funded; cuts apply at once. The fee in effect at funding is stored in the job, and is paid only when the arbiter rules.
+- **Unresponsive arbiter (v4)**: if the arbiter has not ruled 30 days after a dispute opens, either party can close it as an even split (half to the provider minus the protocol fee, half to the buyer), with no arbiter fee. Neither side gains from a stalled arbiter. Before v4, a disputed job stayed frozen until its arbiter acted.
 - **Dispute statements** are shared through the relay, signed by a party and readable only by the job's parties. They are not on-chain, the relay operator can read them, and their text is untrusted.
-- **Indefinite lock from Delivered**: if the buyer never approves and nobody disputes, funds stay locked. The provider can always dispute, so this depends on arbiter liveness.
+- **Indefinite lock from Delivered**: if the buyer never approves and nobody disputes, funds stay locked. The provider can always dispute, and since v4 a dispute ends within 30 days even if the arbiter never acts.
 - **USDC blocklist**: if Circle blocklists the provider, `_pay` reverts and the job is stuck in Delivered/Disputed until the arbiter refunds. If the buyer is blocklisted, refunds revert. A pull-payment design would isolate this.
 - **Delegated agent can approve** jobs it created. Exposure is bounded by the policy caps, but a compromised agent could approve a colluding provider on the allowlist. Owners should keep allowlists tight and dispute from the owner key.
 - **Daily cap uses UTC day buckets** (`block.timestamp / 1 days`), so up to 2× the daily cap can be spent across a midnight boundary.

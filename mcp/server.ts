@@ -27,6 +27,7 @@ import { canonicalTerms, clientRefFromKey, formatUsdcUnits, hashEvidence, hashTe
 import { describeNetworkError, preferWorkingIpFamily } from '../sdk/net.ts';
 import { textStats } from '../sdk/text-stats.ts';
 import { X402Error, fetchWithEscrow } from '../sdk/x402-client.ts';
+import { ARBITER_TIMEOUT_SECONDS } from '../sdk/client.ts';
 preferWorkingIpFamily();
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -303,8 +304,15 @@ async function milestoneView(j: Job, terms: TaskTermsV1 | null) {
 
 function nextActions(j: Job, now: bigint): string[] {
   const late = now > j.deadline;
-  if (j.status === 'Paid' || j.status === 'Refunded') return ['none: settled'];
-  if (j.status === 'Disputed') return [`wait for the arbiter (${j.arbiter}) to resolve the dispute`, 'agentsettle_add_statement (to give the arbiter your side)'];
+  if (j.status === 'Paid' || j.status === 'Refunded' || j.status === 'Split') return ['none: settled'];
+  if (j.status === 'Disputed') {
+    const stall = j.disputedAt ? j.disputedAt + ARBITER_TIMEOUT_SECONDS : null;
+    if (stall && now >= stall) return ['agentsettle_close_stalled_dispute (the arbiter did not rule within 30 days: closes as an even split)', 'or keep waiting for the arbiter'];
+    return [
+      `wait for the arbiter (${j.arbiter}) to rule${stall ? `; if there is no ruling by ${new Date(Number(stall) * 1000).toISOString()}, either side can close it as an even split` : ''}`,
+      'agentsettle_add_statement (to give the arbiter your side)',
+    ];
+  }
   if (role === 'buyer') {
     if (j.status === 'Funded') return late ? ['agentsettle_reclaim_expired', 'agentsettle_open_dispute'] : ['wait for delivery', 'agentsettle_open_dispute'];
     const stage = j.milestoneCount > 1 ? ` (releases milestone ${j.milestonesPaid + 1} of ${j.milestoneCount} only)` : '';
@@ -330,8 +338,9 @@ async function jobView(j: Job, now?: bigint) {
   return {
     job_id: j.id, status: j.status, amount_usdc: formatUsdcUnits(j.amount),
     buyer: j.buyer, buyer_agent: j.agent, provider: j.provider,
-    arbiter: j.arbiter, arbiter_label: arbiterLabel(j.arbiter),
+    arbiter: j.arbiter, arbiter_label: arbiterLabel(j.arbiter), arbiter_fee_percent: j.arbiterFeeBps / 100,
     deadline: new Date(Number(j.deadline) * 1000).toISOString(), deadline_passed: now > j.deadline,
+    ...(j.disputedAt ? { disputed_at: new Date(Number(j.disputedAt) * 1000).toISOString(), arbiter_ruling_due: new Date(Number(j.disputedAt + ARBITER_TIMEOUT_SECONDS) * 1000).toISOString() } : {}),
     terms: t.terms ? { description: t.terms.description, acceptance_criteria: t.terms.acceptanceCriteria } : null,
     terms_verified_against_chain: t.verified,
     ...((await milestoneView(j, t.terms)) ?? {}),
@@ -428,7 +437,7 @@ server.registerTool('agentsettle_list_jobs', {
     ? 'Lists recent escrow jobs funded by this buyer agent or its owner, newest first, with status and next actions.'
     : 'Lists recent escrow jobs assigned to this provider, newest first, with status and next actions. Use this to find new work.',
   inputSchema: {
-    status: z.enum(['Funded', 'Delivered', 'Disputed', 'Paid', 'Refunded', 'open', 'all']).default('open').describe('"open" = not yet settled'),
+    status: z.enum(['Funded', 'Delivered', 'Disputed', 'Paid', 'Refunded', 'Split', 'open', 'all']).default('open').describe('"open" = not yet settled'),
     limit: z.number().int().min(1).max(50).default(20),
   },
   annotations: READ,
@@ -491,7 +500,7 @@ server.registerTool('agentsettle_tx_status', {
 
 server.registerTool('agentsettle_open_dispute', {
   title: 'Open a dispute',
-  description: 'Freezes a funded or delivered job and hands it to the human arbiter, who decides whether the provider is paid or the buyer refunded. Use when the work does not meet the acceptance criteria (buyer) or the buyer will not approve compliant work (provider). Your reason is recorded off-chain for the arbiter.',
+  description: 'Freezes a funded or delivered job and hands it to the job\'s arbiter, who decides how what is still held is divided: anything from paying the provider in full to refunding the buyer in full (minus the arbiter\'s fee shown on the job). If the arbiter does not rule within 30 days, either side can close it as an even split. Use when the work does not meet the acceptance criteria (buyer) or the buyer will not approve compliant work (provider). Your reason is recorded off-chain for the arbiter.',
   inputSchema: { job_id: jobId, reason: z.string().min(10).max(2000).describe('Specific, factual reason for the arbiter') },
   annotations: WRITE,
 }, async ({ job_id, reason }) => exclusive(async () => {
@@ -506,6 +515,24 @@ server.registerTool('agentsettle_open_dispute', {
       catch (e) { reason_shared = `not shared (relay error: ${(e as Error).message}); tell the arbiter directly`; }
     } else reason_shared = 'saved locally only (no relay configured)';
     return ok({ job_id, status: 'Disputed', arbiter: j.arbiter, arbiter_label: arbiterLabel(j.arbiter), reason_shared, note: 'The job\'s arbiter now decides the outcome.', ...tx(r) });
+  } catch (e) { return fail(e); }
+}));
+
+server.registerTool('agentsettle_close_stalled_dispute', {
+  title: 'Close a dispute the arbiter never ruled on',
+  description: 'For a DISPUTED job whose arbiter has not ruled within 30 days of the dispute opening: closes it as an even split of what is still held (half to the provider minus the protocol fee, half back to the buyer). The arbiter earns no fee. Fails before the 30 days are up.',
+  inputSchema: { job_id: jobId },
+  annotations: MOVES_FUNDS,
+}, async ({ job_id }) => exclusive(async () => {
+  try {
+    const j = await loadJob(job_id);
+    if (!isMine(j)) throw new AgentSettleError('Forbidden', 'You are not a party to this job');
+    if (j.status !== 'Disputed') throw new AgentSettleError('InvalidState', `Job ${job_id} is ${j.status}, not Disputed`);
+    const due = (j.disputedAt ?? 0n) + ARBITER_TIMEOUT_SECONDS;
+    if ((await nowTs()) < due) throw new AgentSettleError('ArbiterTimeoutNotReached', `The arbiter has until ${new Date(Number(due) * 1000).toISOString()} to rule`);
+    const q = await client.quoteRuling(j.remaining, 5000, 0);
+    const r = await client.resolveTimedOut(BigInt(job_id));
+    return ok({ job_id, status: 'Split', provider_received_usdc: formatUsdcUnits(q.providerPayout), protocol_fee_usdc: formatUsdcUnits(q.protocolFee), buyer_refunded_usdc: formatUsdcUnits(q.buyerRefund), ...tx(r) });
   } catch (e) { return fail(e); }
 }));
 
@@ -571,9 +598,12 @@ if (role === 'buyer') {
       const res = await client.createJob({ owner, provider, arbiter, amount, deadline, termsHash, idempotencyKey: key, milestones: stages?.map((m) => BigInt(m.amountUnits)) });
       // A provider wallet without ETH cannot deliver; say so now rather than when it tries.
       const providerGas = await client.gasCheck(provider).catch(() => null);
+      const arbiterFeeBps = await client.getJob(res.jobId).then((x) => x.arbiterFeeBps).catch(() => null);
       return ok({
         ...(providerGas && !providerGas.enough ? { provider_gas_warning: `The provider cannot deliver yet. ${providerGas.message} The job stays funded meanwhile; tell the owner.` } : {}),
-        job_id: res.jobId, status: 'Funded', amount_usdc: formatUsdcUnits(amount), provider, arbiter, arbiter_label: arbiterLabel(arbiter), terms_hash: termsHash,
+        job_id: res.jobId, status: 'Funded', amount_usdc: formatUsdcUnits(amount), provider, arbiter, arbiter_label: arbiterLabel(arbiter),
+        ...(arbiterFeeBps !== null ? { arbiter_fee_percent: arbiterFeeBps / 100, arbiter_fee_note: 'Locked for this job; charged only if the arbiter rules on a dispute, from what is still held.' } : {}),
+        terms_hash: termsHash,
         ...(stages ? { milestones: stages.map((m, i) => ({ number: i + 1, amount_usdc: formatUsdcUnits(BigInt(m.amountUnits)), description: m.description })) } : {}),
         deadline: new Date(Number(deadline) * 1000).toISOString(), idempotency_key: key, ...(res.receipt ? tx(res.receipt) : {}),
       });

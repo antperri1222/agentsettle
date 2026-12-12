@@ -118,7 +118,7 @@ test('deploy:record verifies the new escrow on-chain and updates .env and the de
     p.on('close', (code) => resolve({ code, out: o }));
   });
   assert.equal(out.code, 0, out.out);
-  assert.match(out.out, /VERSION 3/);
+  assert.match(out.out, /VERSION 4/);
   const { readFileSync } = await import('node:fs');
   const env = readFileSync(envFile, 'utf8');
   assert.match(env, new RegExp(`^ESCROW_ADDRESS=${getAddress(d.escrow)}$`, 'm'));
@@ -129,7 +129,7 @@ test('deploy:record verifies the new escrow on-chain and updates .env and the de
   assert.match(env, /^BASE_BUILDER_CODE=bc_test123$/m, 'builder code copied from the deployment file');
   const dep = JSON.parse(readFileSync(depFile, 'utf8'));
   assert.equal(dep.escrow, getAddress(d.escrow));
-  assert.equal(dep.version, 3);
+  assert.equal(dep.version, 4);
   assert.equal(dep.previous[0].escrow, '0x000000000000000000000000000000000000dEaD');
   assert.equal(dep.arbiters[0].address, d.roles.arbiter);
   assert.match(dep.arbiters[0].label, /not independent of Anthony's jobs/);
@@ -147,4 +147,47 @@ test('owner setup: one unlock sets allowance, policy, provider and default arbit
   assert.match(out.out, /allowance 5 USDC[\s\S]*policy \$2\/job, \$5\/day, 30 days[\s\S]*allowlisted provider[\s\S]*allowlisted arbiter/);
   assert.match(out.out, /policy ACTIVE/);
   assert.match(out.out, /default arbiter 0x[0-9a-fA-F]{40}: allowlisted/);
+});
+
+test('v4: the arbiter publishes a fee, rules a 70/30 split with a preview, and every unit lands where it should', async () => {
+  const arb = await connect('arbiter');
+  const pub = localPublicClient(d.rpcUrl);
+  const setFee = await arbiterCli(['fee', '2']);
+  assert.equal(setFee.code, 0, setFee.out);
+  assert.match(setFee.out, /rises to 2% in 7 days/, 'raises are delayed');
+  assert.match((await arbiterCli(['fee'])).out, /Your fee on new jobs: 0% \(rising to 2% on/);
+  await pub.request({ method: 'evm_increaseTime' as any, params: [7 * 86_400 + 1] as any });
+  await pub.request({ method: 'evm_mine' as any, params: [] as any });
+  assert.equal((await arb.arbiterFee(d.roles.arbiter)).currentBps, 200);
+
+  const id = await fundJob(d.roles.arbiter, 'Split ruling task', 'arb-test-0003');
+  assert.equal((await arb.getJob(id)).arbiterFeeBps, 200, 'the fee is locked into the job');
+  await (await connect('providerAgent')).deliver(id, hashEvidence('mostly done'));
+  await (await connect('owner')).dispute(id);
+
+  const show = await arbiterCli(['show', String(id)]);
+  assert.match(show.out, /arbiter fee for this job: 2%/);
+  assert.match(show.out, /rule by .*either side can close it as an even split/);
+
+  const before = { p: await arb.tokenBalance(d.roles.providerAgent), b: await arb.tokenBalance(d.roles.owner), a: await arb.tokenBalance(d.roles.arbiter) };
+  const preview = await arbiterCli(['resolve', String(id), '70%']);
+  assert.match(preview.out, /70% of the 1 USDC still held goes to the provider/);
+  assert.match(preview.out, /receives 0\.68257 USDC \(after the 0\.00343 USDC protocol fee\)/);
+  assert.match(preview.out, /gets back 0\.294 USDC/);
+  assert.match(preview.out, /your arbiter fee: 0\.02 USDC \(2%\)/);
+  assert.match(preview.out, /Type "70% \d+" to confirm/);
+  assert.match(preview.out, /Not confirmed/);
+  assert.match((await arbiterCli(['resolve', String(id), '101%', '--yes'])).out, /Usage/);
+
+  const done = await arbiterCli(['resolve', String(id), '70%', '--yes']);
+  assert.equal(done.code, 0, done.out);
+  assert.match(done.out, /split 70% provider \/ 30% buyer/);
+  const j = await arb.getJob(id);
+  assert.equal(j.status, 'Split');
+  assert.equal(await arb.tokenBalance(d.roles.providerAgent) - before.p, 682_570n);
+  assert.equal(await arb.tokenBalance(d.roles.owner) - before.b, 294_000n);
+  assert.equal(await arb.tokenBalance(d.roles.arbiter) - before.a, 20_000n);
+
+  const cut = await arbiterCli(['fee', '0.5']);
+  assert.match(cut.out, /Your fee is now 0\.50% for newly funded jobs/, 'cuts apply at once');
 });

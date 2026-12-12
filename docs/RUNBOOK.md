@@ -79,7 +79,7 @@ cd contracts
 CONFIRM_TESTNET_DEPLOY=base-sepolia forge script script/DeployBaseSepolia.s.sol \
   --rpc-url "$BASE_SEPOLIA_RPC_URL" --account agentsettle-deployer --sender "$DEPLOYER_ADDRESS"
 ```
-The script refuses unless: chain = 84532; the verified USDC address has code, 6 decimals and symbol `USDC`; treasury is set and ≠ deployer; fee ≤ 10%. (v2 has no deployment-wide arbiter; each job names one.)
+The script refuses unless: chain = 84532; the verified USDC address has code, 6 decimals and symbol `USDC`; treasury is set and ≠ deployer; fee ≤ 10%. (Since v2 there is no deployment-wide arbiter; each job names one. v4 adds partial rulings, per-arbiter fees and the 30-day arbiter timeout; the constructor is unchanged, so the same deploy command works.)
 
 ### 3.5 Broadcast (only after explicit go-ahead)
 Run the same command with `--broadcast` appended. Then, from the project root, run `npm run deploy:record`: it verifies the new contract on-chain (code, `VERSION` 2, verified USDC, treasury), updates `ESCROW_ADDRESS`/`ESCROW_DEPLOY_BLOCK` in `.env` (keeping the old values as a comment) and `deployments/base-sepolia.json`, and prints the Railway variables to change. To do it by hand instead, read the address and block from the receipt:

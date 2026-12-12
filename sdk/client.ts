@@ -19,7 +19,9 @@ import { FORBIDDEN_CHAIN_IDS, explorerTx, type NetworkConfig } from './networks.
 import { clientRefFromKey } from './terms.ts';
 import { envBuilderCodeSuffix } from './builder-code.ts';
 
-export const JOB_STATUS = ['None', 'Funded', 'Delivered', 'Disputed', 'Paid', 'Refunded'] as const;
+export const JOB_STATUS = ['None', 'Funded', 'Delivered', 'Disputed', 'Paid', 'Refunded', 'Split'] as const;
+/** How long a disputed job waits for its arbiter before either party can close it as an even split (contract v4). */
+export const ARBITER_TIMEOUT_SECONDS = 30n * 86_400n;
 export type JobStatus = (typeof JOB_STATUS)[number];
 
 /**
@@ -51,6 +53,10 @@ export interface Job {
   agent: Address | null;
   /** The only address that can resolve a dispute on this job (fixed at creation). */
   arbiter: Address;
+  /** The arbiter's fee for this job, in basis points of what's still held, taken only if it rules (v4; 0 before). */
+  arbiterFeeBps: number;
+  /** When the open dispute started (unix seconds), or null. */
+  disputedAt: bigint | null;
   amount: bigint;
   deadline: bigint;
   status: JobStatus;
@@ -210,6 +216,8 @@ export class AgentSettleClient {
       provider: j.provider,
       agent: j.agent === zeroAddress ? null : j.agent,
       arbiter: j.arbiter,
+      arbiterFeeBps: Number((j as { arbiterFeeBps?: number }).arbiterFeeBps ?? 0),
+      disputedAt: (j as { disputedAt?: bigint }).disputedAt ? BigInt((j as { disputedAt?: bigint }).disputedAt!) : null,
       amount: j.amount,
       deadline: j.deadline,
       status: JOB_STATUS[j.status],
@@ -248,6 +256,18 @@ export class AgentSettleClient {
 
   async allowance(owner: Address): Promise<bigint> {
     return this.publicClient.readContract({ address: this.token, abi: mockUsdcAbi, functionName: 'allowance', args: [owner, this.escrow] });
+  }
+
+  /** An arbiter's fee for jobs funded now, plus any scheduled increase (basis points). */
+  async arbiterFee(arbiter: Address): Promise<{ currentBps: number; pendingBps: number | null; pendingFrom: bigint | null }> {
+    const [current, pending, at] = await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'arbiterFeeSchedule', args: [arbiter] }) as readonly [number, number, bigint];
+    return { currentBps: Number(current), pendingBps: at ? Number(pending) : null, pendingFrom: at ? BigInt(at) : null };
+  }
+
+  /** How a ruling would divide `amount` (e.g. a job's remaining) given the job's arbiter fee. */
+  async quoteRuling(amount: bigint, providerShareBps: number, arbiterFeeBps: number) {
+    const [providerPayout, protocolFee, buyerRefund, arbiterFee] = await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'quoteRuling', args: [amount, providerShareBps, arbiterFeeBps] }) as readonly [bigint, bigint, bigint, bigint];
+    return { providerPayout, protocolFee, buyerRefund, arbiterFee };
   }
 
   /** Whether `address` can pay for a typical AgentSettle transaction (e.g. a provider's deliver) at current fees. */
@@ -403,7 +423,19 @@ export class AgentSettleClient {
   deliver(id: bigint, evidenceHash: Hex) { return this.send('deliver', this.escrow, agentEscrowAbi, 'deliver', [id, evidenceHash]); }
   approve(id: bigint) { return this.send('approve', this.escrow, agentEscrowAbi, 'approve', [id]); }
   dispute(id: bigint) { return this.send('dispute', this.escrow, agentEscrowAbi, 'dispute', [id]); }
-  resolve(id: bigint, payProvider: boolean) { return this.send('resolve', this.escrow, agentEscrowAbi, 'resolve', [id, payProvider]); }
+  /**
+   * Arbiter ruling on a disputed job: the provider's share of what's still held (after the arbiter's fee), in basis
+   * points (0 = refund the buyer in full, 10_000 = pay the provider in full). `true`/`false` mean 100% / 0%.
+   */
+  resolve(id: bigint, providerShare: number | boolean) {
+    const bps = typeof providerShare === 'boolean' ? (providerShare ? 10_000 : 0) : providerShare;
+    if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) throw new AgentSettleError('InvalidShare', 'The provider share must be a whole number of basis points from 0 to 10000');
+    return this.send('resolve', this.escrow, agentEscrowAbi, 'resolve', [id, bps]);
+  }
+  /** Either party closes a dispute the arbiter hasn't ruled on within 30 days: an even split, no arbiter fee. */
+  resolveTimedOut(id: bigint) { return this.send('resolveTimedOut', this.escrow, agentEscrowAbi, 'resolveTimedOut', [id]); }
+  /** An arbiter publishes its fee (basis points, max 500). Lower applies now; higher after 7 days. */
+  setArbiterFee(bps: number) { return this.send('setArbiterFee', this.escrow, agentEscrowAbi, 'setArbiterFee', [bps]); }
   refundExpired(id: bigint) { return this.send('refundExpired', this.escrow, agentEscrowAbi, 'refundExpired', [id]); }
   providerRefund(id: bigint) { return this.send('providerRefund', this.escrow, agentEscrowAbi, 'providerRefund', [id]); }
 
