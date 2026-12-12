@@ -82,7 +82,7 @@ CONFIRM_TESTNET_DEPLOY=base-sepolia forge script script/DeployBaseSepolia.s.sol 
 The script refuses unless: chain = 84532; the verified USDC address has code, 6 decimals and symbol `USDC`; treasury is set and ≠ deployer; fee ≤ 10%. (Since v2 there is no deployment-wide arbiter; each job names one. v4 adds partial rulings, per-arbiter fees and the 30-day arbiter timeout; the constructor is unchanged, so the same deploy command works.)
 
 ### 3.5 Broadcast (only after explicit go-ahead)
-Run the same command with `--broadcast` appended. Then, from the project root, run `npm run deploy:record`: it verifies the new contract on-chain (code, `VERSION` 2, verified USDC, treasury), updates `ESCROW_ADDRESS`/`ESCROW_DEPLOY_BLOCK` in `.env` (keeping the old values as a comment) and `deployments/base-sepolia.json`, and prints the Railway variables to change. To do it by hand instead, read the address and block from the receipt:
+Run the same command with `--broadcast` appended. Then, from the project root, run `npm run deploy:record`: it verifies the new contract on-chain (code, the expected `VERSION`, verified USDC, treasury), updates `ESCROW_ADDRESS`/`ESCROW_DEPLOY_BLOCK` in `.env` (keeping the old values as a comment) and `deployments/base-sepolia.json`, and prints the Railway variables to change. To do it by hand instead, read the address and block from the receipt:
 ```bash
 python3 -c "import json;d=json.load(open('broadcast/DeployBaseSepolia.s.sol/84532/run-latest.json'));r=d['receipts'][0];print('ESCROW_ADDRESS='+r['contractAddress']);print('ESCROW_DEPLOY_BLOCK='+str(int(r['blockNumber'],16)))"
 ```
