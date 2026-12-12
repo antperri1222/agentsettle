@@ -74,6 +74,8 @@ What's in place: hardened `AgentEscrow` (on-chain spend policies for agent keys,
 
 `mcp/server.ts` exposes AgentSettle to Claude (Desktop or Code) as tools, with one process per role (buyer or provider). The contract enforces the owner's budget, so the AI cannot overspend or raise its own limits. See [docs/MCP.md](docs/MCP.md).
 
+**[Watch the 60-second demo](https://youtu.be/91zEp5n1Q04)**: a Claude agent pays an x402 endpoint through escrow, reviews the response, and approves.
+
 ## x402: escrow next to instant payment
 
 An endpoint that charges per request with [x402](https://www.x402.org) can offer AgentSettle escrow alongside Coinbase's instant `exact` scheme. The buyer's agent funds a job for that exact request, gets the response, and pays only on approval. See [docs/X402.md](docs/X402.md) and try `npm run x402:provider`.

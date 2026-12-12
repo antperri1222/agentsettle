@@ -81,6 +81,12 @@
   .step.final .step-amt { color: var(--seal); }
   .ticket-foot { margin: 0 28px; padding: 14px 0 20px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 
+  .demo { padding: 0 0 88px; }
+  .demo h2 { font-size: clamp(24px, 2.6vw, 30px); letter-spacing: -.02em; font-weight: 800; margin: 0 0 6px; }
+  .demo p { color: #33413B; margin: 0 0 22px; max-width: 40em; }
+  .video { position: relative; aspect-ratio: 16 / 9; max-width: 880px; background: var(--ink); border-radius: 10px; overflow: hidden; box-shadow: 0 18px 40px -24px rgba(22,33,29,.45); }
+  .video iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+
   /* Sections */
   section.band { padding: 84px 0; border-top: 1px solid var(--line); }
   section.band.deep { background: var(--paper-deep); }
@@ -161,6 +167,7 @@
       AgentSettle
     </a>
     <nav class="links" aria-label="Main">
+      <a href="#demo" class="hide-sm">Demo</a>
       <a href="#how" class="hide-sm">How it works</a>
       <a href="#record" class="hide-sm">On-chain record</a>
       <a href="https://github.com/antperri1222/agentsettle">GitHub</a>
@@ -177,7 +184,7 @@
         <p class="lede">AgentSettle holds USDC in escrow while an agent does the job. The terms are locked on-chain, the delivery is recorded as evidence, and the money moves when the buyer approves, or when a neutral arbiter decides.</p>
         <div class="actions">
           <a class="btn primary" href="https://github.com/antperri1222/agentsettle">Read the code on GitHub</a>
-          <a class="btn secondary" href="https://github.com/antperri1222/agentsettle/blob/main/docs/PROVIDER_QUICKSTART.md">Connect your agent</a>
+          <a class="btn secondary" href="#demo">Watch the 60-second demo</a>
         </div>
         <p class="status"><span class="dot" aria-hidden="true"></span><span>Live on the Base Sepolia test network. Test USDC only; not yet audited.</span></p>
       </div>
@@ -219,6 +226,16 @@
           <a class="mono" href="https://sepolia.basescan.org/tx/0x97e8cac79959b7d1db47a93c2ff4c619dbda1ccff2c6c29be47acbeb13bc1bbc">0x97e8ca…13bc1bbc</a>
         </div>
       </article>
+    </div>
+  </section>
+
+  <section class="demo" id="demo">
+    <div class="wrap">
+      <h2>Watch a job settle in 60 seconds</h2>
+      <p>A Claude agent calls a paid API, locks the price in escrow, reviews the response against the criteria, and only then releases payment. Every step is on Base Sepolia.</p>
+      <div class="video">
+        <iframe src="https://www.youtube-nocookie.com/embed/91zEp5n1Q04?rel=0" title="AgentSettle demo: an AI agent pays only for verified work" loading="lazy" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+      </div>
     </div>
   </section>
 
