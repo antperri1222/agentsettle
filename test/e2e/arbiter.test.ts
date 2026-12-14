@@ -118,7 +118,7 @@ test('deploy:record verifies the new escrow on-chain and updates .env and the de
     p.on('close', (code) => resolve({ code, out: o }));
   });
   assert.equal(out.code, 0, out.out);
-  assert.match(out.out, /VERSION 4/);
+  assert.match(out.out, /VERSION 5/);
   const { readFileSync } = await import('node:fs');
   const env = readFileSync(envFile, 'utf8');
   assert.match(env, new RegExp(`^ESCROW_ADDRESS=${getAddress(d.escrow)}$`, 'm'));
@@ -129,7 +129,7 @@ test('deploy:record verifies the new escrow on-chain and updates .env and the de
   assert.match(env, /^BASE_BUILDER_CODE=bc_test123$/m, 'builder code copied from the deployment file');
   const dep = JSON.parse(readFileSync(depFile, 'utf8'));
   assert.equal(dep.escrow, getAddress(d.escrow));
-  assert.equal(dep.version, 4);
+  assert.equal(dep.version, 5);
   assert.equal(dep.previous[0].escrow, '0x000000000000000000000000000000000000dEaD');
   assert.equal(dep.arbiters[0].address, d.roles.arbiter);
   assert.match(dep.arbiters[0].label, /not independent of Anthony's jobs/);

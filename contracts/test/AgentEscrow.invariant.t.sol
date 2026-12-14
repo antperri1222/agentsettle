@@ -23,6 +23,7 @@ contract EscrowHandler is Test {
     uint256 public splitRulings; // v4 coverage counters
     uint256 public timedOutCloses;
     uint256 public feeRulings;
+    uint256 public reviewReleases;
     uint256 public payCount;
     uint256 public refundCount;
     mapping(uint256 => uint8) public settledCount; // id => number of terminal transitions observed
@@ -110,6 +111,12 @@ contract EscrowHandler is Test {
         try escrow.setArbiterFee(uint16(bound(feeSeed, 0, 600))) {} catch {}
     }
 
+    /// v5: release a delivery whose review period ran out (usually after letting it run out).
+    function releaseAfterReview(uint256 seed, uint256 whoSeed) external {
+        if (whoSeed % 3 != 0) vm.warp(block.timestamp + 3 days);
+        _settle(seed, whoSeed, 5, true);
+    }
+
     function warpLong(uint32 secs) external {
         vm.warp(block.timestamp + bound(secs, 1 days, 31 days));
     }
@@ -131,11 +138,11 @@ contract EscrowHandler is Test {
         if (id == 0) return;
         AgentEscrow.Job memory before = escrow.getJob(id);
         uint256 amount = before.amount - before.released; // what a ruling or refund moves
-        if (kind == 0 && before.status == AgentEscrow.Status.Delivered) {
+        if ((kind == 0 || kind == 5) && before.status == AgentEscrow.Status.Delivered) {
             (uint256[] memory ms,) = escrow.getMilestones(id);
             amount = ms[before.milestonesPaid]; // an approval moves only the current milestone
         }
-        address intended = kind == 1 ? arbiter : kind == 3 ? provider : kind == 4 ? (whoSeed % 2 == 0 ? buyer : provider) : buyer;
+        address intended = kind == 1 ? arbiter : (kind == 3 || kind == 5) ? provider : kind == 4 ? (whoSeed % 2 == 0 ? buyer : provider) : buyer;
         address caller = _who(whoSeed, intended);
         vm.prank(caller);
         bool ok;
@@ -147,6 +154,14 @@ contract EscrowHandler is Test {
         } else if (kind == 1) {
             try escrow.resolve(id, nextShare) {
                 ok = true;
+            } catch {}
+        } else if (kind == 5) {
+            try escrow.releaseAfterReview(id) {
+                ok = true;
+                pay = true;
+                // Only possible once the buyer's review period for this delivery has ended.
+                assertGe(block.timestamp, uint256(before.deliveredAt) + before.reviewPeriod);
+                reviewReleases++;
             } catch {}
         } else if (kind == 4) {
             try escrow.resolveTimedOut(id) {
@@ -272,6 +287,7 @@ contract AgentEscrowInvariantTest is Test {
         totSplit += handler.splitRulings();
         totTimeout += handler.timedOutCloses();
         totFee += handler.feeRulings();
+        emit log_named_uint("v5 releases after review", handler.reviewReleases());
         emit log_named_string("v4 paths hit (split rulings / timed-out closes / rulings with a fee)", string.concat(vm.toString(handler.splitRulings()), " / ", vm.toString(handler.timedOutCloses()), " / ", vm.toString(handler.feeRulings())));
     }
 

@@ -79,7 +79,7 @@ test('each role exposes only its own tools; nothing can move tokens, change poli
   const b = (await buyer.listTools()).tools.map((t) => t.name).sort();
   const p = (await provider.listTools()).tools.map((t) => t.name).sort();
   assert.deepEqual(b, ['agentsettle_add_statement', 'agentsettle_approve_payment', 'agentsettle_close_stalled_dispute', 'agentsettle_create_job', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_pay_x402_request', 'agentsettle_reclaim_expired', 'agentsettle_review_delivery', 'agentsettle_tx_status', 'agentsettle_whoami']);
-  assert.deepEqual(p, ['agentsettle_add_statement', 'agentsettle_close_stalled_dispute', 'agentsettle_deliver', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_refund_buyer', 'agentsettle_tx_status', 'agentsettle_whoami']);
+  assert.deepEqual(p, ['agentsettle_add_statement', 'agentsettle_close_stalled_dispute', 'agentsettle_deliver', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_refund_buyer', 'agentsettle_release_after_review', 'agentsettle_tx_status', 'agentsettle_whoami']);
   for (const t of [...(await buyer.listTools()).tools, ...(await provider.listTools()).tools]) {
     assert.doesNotMatch(t.name, /transfer|export|private|policy|allowance|withdraw/i);
   }
@@ -452,4 +452,48 @@ test('v4: a dispute the arbiter never rules on can be closed as an even split af
   assert.equal(ij.payout, '0.199');
   assert.equal(ij.remaining, '0');
   assert.deepEqual(await idx.reconcile(), [], 'event-derived status matches contract storage, Split included');
+});
+
+test('v5: the buyer goes silent after delivery; once the review period ends the provider releases the payment itself', async () => {
+  const { EscrowIndexer } = await import('../../sdk/indexer.ts');
+  const pub = localPublicClient(d.rpcUrl);
+  const owner = await AgentSettleClient.connect({ network: NETWORKS.anvil, publicClient: pub, escrowAddress: d.escrow, expectedTokenAddress: d.token, wallet: await devWallet('owner', d.rpcUrl) });
+  const now = (await pub.getBlock()).timestamp;
+  await owner.setPolicy(d.roles.buyerAgent, parseUsdcUnits('5'), parseUsdcUnits('100'), now + 86_400n);
+  await owner.approveSpend(parseUsdcUnits('100'));
+  await owner.setReviewPeriod(3600);
+
+  const created = await call(buyer, 'agentsettle_create_job', { provider: d.roles.providerAgent, amount_usdc: '0.3', description: 'Work the buyer never reviews', acceptance_criteria: ['anything'] });
+  assert.equal(created.isError, false, JSON.stringify(created.data));
+  assert.equal(created.data.review_period_hours, 1, 'the owner\'s review period is locked into the job');
+  const id = Number(created.data.job_id);
+  await call(provider, 'agentsettle_deliver', { job_id: id, content: 'Finished work' });
+
+  const early = await call(provider, 'agentsettle_release_after_review', { job_id: id });
+  assert.equal(early.data.error, 'ReviewPeriodNotOver');
+  const buyerView = await call(buyer, 'agentsettle_get_job', { job_id: id });
+  assert.equal(buyerView.data.review_period_over, false);
+  assert.match(buyerView.data.next_actions[0], /review by .*you can no longer dispute/);
+  const providerView = await call(provider, 'agentsettle_get_job', { job_id: id });
+  assert.match(providerView.data.next_actions[0], /if they don't respond by .* agentsettle_release_after_review/);
+
+  await pub.request({ method: 'evm_increaseTime' as any, params: [3600] as any });
+  await pub.request({ method: 'evm_mine' as any, params: [] as any });
+  const lateDispute = await call(buyer, 'agentsettle_open_dispute', { job_id: id, reason: 'Trying to dispute after the review period ended.' });
+  assert.equal(lateDispute.data.error, 'ReviewPeriodOver', JSON.stringify(lateDispute.data));
+  assert.match((await call(provider, 'agentsettle_get_job', { job_id: id })).data.next_actions[0], /^agentsettle_release_after_review/);
+
+  const before = await owner.tokenBalance(d.roles.providerAgent);
+  const released = await call(provider, 'agentsettle_release_after_review', { job_id: id });
+  assert.equal(released.isError, false, JSON.stringify(released.data));
+  assert.equal(released.data.status, 'Paid');
+  assert.equal(released.data.released_usdc, '0.2985');
+  assert.equal(await owner.tokenBalance(d.roles.providerAgent) - before, 298_500n);
+
+  const idx = new EscrowIndexer(pub, NETWORKS.anvil, d.escrow, BigInt(d.deployBlock));
+  await idx.poll();
+  const ij = idx.jobs().find((j) => j.id === String(id))!;
+  assert.equal(ij.status, 'Paid');
+  assert.ok(ij.events.some((e) => e.type === 'ReleasedAfterReview'));
+  assert.deepEqual(await idx.reconcile(), []);
 });

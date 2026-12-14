@@ -57,6 +57,12 @@ export interface Job {
   arbiterFeeBps: number;
   /** When the open dispute started (unix seconds), or null. */
   disputedAt: bigint | null;
+  /** When the current milestone was delivered (unix seconds), or null (v5). */
+  deliveredAt: bigint | null;
+  /** Seconds the buyer has to review a delivery, locked in when the job was funded (v5; 0 on older contracts). */
+  reviewPeriod: bigint;
+  /** When the buyer's review of the current delivery ends, or null if nothing awaits review (v5). */
+  reviewEndsAt: bigint | null;
   amount: bigint;
   deadline: bigint;
   status: JobStatus;
@@ -218,6 +224,10 @@ export class AgentSettleClient {
       arbiter: j.arbiter,
       arbiterFeeBps: Number((j as { arbiterFeeBps?: number }).arbiterFeeBps ?? 0),
       disputedAt: (j as { disputedAt?: bigint }).disputedAt ? BigInt((j as { disputedAt?: bigint }).disputedAt!) : null,
+      deliveredAt: (j as { deliveredAt?: bigint }).deliveredAt ? BigInt((j as { deliveredAt?: bigint }).deliveredAt!) : null,
+      reviewPeriod: BigInt((j as { reviewPeriod?: number }).reviewPeriod ?? 0),
+      reviewEndsAt: JOB_STATUS[j.status] === 'Delivered' && (j as { deliveredAt?: bigint }).deliveredAt && (j as { reviewPeriod?: number }).reviewPeriod
+        ? BigInt((j as { deliveredAt?: bigint }).deliveredAt!) + BigInt((j as { reviewPeriod?: number }).reviewPeriod!) : null,
       amount: j.amount,
       deadline: j.deadline,
       status: JOB_STATUS[j.status],
@@ -434,6 +444,17 @@ export class AgentSettleClient {
   }
   /** Either party closes a dispute the arbiter hasn't ruled on within 30 days: an even split, no arbiter fee. */
   resolveTimedOut(id: bigint) { return this.send('resolveTimedOut', this.escrow, agentEscrowAbi, 'resolveTimedOut', [id]); }
+  /** v5: releases a delivery whose review period ended without approval or dispute (anyone may call; pays the provider). */
+  releaseAfterReview(id: bigint) { return this.send('releaseAfterReview', this.escrow, agentEscrowAbi, 'releaseAfterReview', [id]); }
+  /** v5: how long this wallet (as a buyer/owner) has to review deliveries on jobs funded from now (1 hour to 30 days). */
+  setReviewPeriod(seconds: number) {
+    if (!Number.isInteger(seconds) || seconds < 3600 || seconds > 30 * 86_400) throw new AgentSettleError('InvalidReviewPeriod', 'The review period must be between 1 hour and 30 days');
+    return this.send('setReviewPeriod', this.escrow, agentEscrowAbi, 'setReviewPeriod', [seconds]);
+  }
+  /** v5: the review period `buyer`'s newly funded jobs get (seconds). */
+  async reviewPeriodOf(buyer: Address): Promise<bigint> {
+    return BigInt(await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'reviewPeriodOf', args: [buyer] }) as number);
+  }
   /** An arbiter publishes its fee (basis points, max 500). Lower applies now; higher after 7 days. */
   setArbiterFee(bps: number) { return this.send('setArbiterFee', this.escrow, agentEscrowAbi, 'setArbiterFee', [bps]); }
   refundExpired(id: bigint) { return this.send('refundExpired', this.escrow, agentEscrowAbi, 'refundExpired', [id]); }

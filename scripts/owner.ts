@@ -10,6 +10,7 @@
 //   npm run owner -- revoke                              stop the agent from funding new jobs immediately
 //   npm run owner -- setup <usdc> <perJob> <daily> <days>   one unlock: allowance, policy, own provider agent, default arbiter
 //   npm run owner -- onboard <providerAddress> [eth]     allowlist a new provider and top up its gas (default 0.0001 ETH)
+//   npm run owner -- review-period <hours>               how long you have to review deliveries on new jobs (v5; 1–720, default 72)
 import { readFileSync } from 'node:fs';
 import { createPublicClient, createWalletClient, formatEther, getAddress, http, isAddress, parseEther, type Address, type Chain, type PublicClient } from 'viem';
 import { baseSepolia } from 'viem/chains';
@@ -44,6 +45,8 @@ async function status() {
   const spent = await pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName: 'spentPerDay', args: [owner, agent, now / 86400n] });
   console.log(`${network.label} · escrow ${escrow}`);
   console.log(`owner ${owner}: ${formatUsdcUnits(await c.tokenBalance(owner))} USDC, allowance to escrow ${formatUsdcUnits(await c.allowance(owner))}`);
+  const review = await c.reviewPeriodOf(owner).catch(() => null); // null on contracts before v5
+  if (review !== null) console.log(`review period for new jobs: ${Number(review) / 3600} hours (after a delivery, approve or dispute within this time, or the provider can release the payment)`);
   console.log(`buyer agent ${agent}: policy ${active && now < expires ? 'ACTIVE' : 'INACTIVE'} · $${formatUsdcUnits(perJob)}/job · $${formatUsdcUnits(daily)}/day · spent today $${formatUsdcUnits(spent)} · expires ${expires ? new Date(Number(expires) * 1000).toLocaleString() : '—'}`);
   if (process.env.PROVIDER_AGENT_ADDRESS || network.name === 'anvil') {
     const p = network.name === 'anvil' ? JSON.parse(readFileSync(LOCAL_FILE, 'utf8')).roles.providerAgent : process.env.PROVIDER_AGENT_ADDRESS!;
@@ -128,8 +131,15 @@ try {
       await status(); break;
     }
     case 'onboard': await onboard(addr(args[0]), args[1] ?? '0.0001'); break;
+    case 'review-period': {
+      const hours = Number(args[0]);
+      if (!/^\d+(\.\d+)?$/.test(args[0] ?? '') || hours < 1 || hours > 720) throw new Error('Usage: review-period <hours from 1 to 720>');
+      show(await (await signer()).setReviewPeriod(Math.round(hours * 3600)));
+      console.log(`✓ review period ${hours} hours for jobs funded from now on (existing jobs keep theirs)`);
+      await status(); break;
+    }
     default:
-      console.log('Usage: npm run owner -- status | approve <usdc> | policy <perJob> <daily> <days> | allow <addr> | disallow <addr> | allow-arbiter <addr> | disallow-arbiter <addr> | revoke | setup <usdc> <perJob> <daily> <days> | onboard <addr> [eth]');
+      console.log('Usage: npm run owner -- status | approve <usdc> | policy <perJob> <daily> <days> | allow <addr> | disallow <addr> | allow-arbiter <addr> | disallow-arbiter <addr> | revoke | setup <usdc> <perJob> <daily> <days> | onboard <addr> [eth] | review-period <hours>');
       process.exitCode = cmd ? 1 : 0;
   }
 } catch (e) {

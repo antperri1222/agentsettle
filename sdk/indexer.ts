@@ -362,6 +362,10 @@ export class EscrowIndexer {
         case 'JobRefunded':
           if (job) { job.status = 'Refunded'; job.settled = isCommitted; job.remaining = '0'; job.refunded = formatUsdcUnits(log.args.amount); ev.detail = { amount: formatUsdcUnits(log.args.amount) }; }
           break;
+        case 'ReleasedAfterReview':
+          // The amounts follow in MilestoneReleased / PaymentReleased; this records why the money moved.
+          ev.detail = { reason: 'the buyer did not respond within the review period', milestone: String(Number(log.args.milestone) + 1) };
+          break;
         case 'DisputeResolved': {
           if (!job) break;
           const a = log.args;

@@ -16,6 +16,9 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
  *      publish on-chain (capped at MAX_ARBITER_FEE_BPS; increases take ARBITER_FEE_DELAY to apply; the fee in effect
  *      is snapshotted into each job when it is funded and taken only when the arbiter rules), and a dispute the arbiter
  *      has not ruled on within ARBITER_TIMEOUT can be closed by either party as an even split with no arbiter fee.
+ *      v5: a review period. Each buyer sets how long they have to review a delivery (default 3 days, 1 hour to
+ *      30 days), snapshotted into each job when it is funded. If the buyer neither approves nor disputes within that
+ *      time, the delivered milestone can be released to the provider, and the buyer can no longer dispute it.
  *      v3: a job can be split into up to MAX_MILESTONES milestones (e.g. 30% draft, 70% final). The provider delivers
  *      and the buyer approves one milestone at a time, and each approval releases that milestone's amount. A dispute,
  *      refund or ruling only ever concerns what has not been released yet. A one-milestone job behaves exactly like v2.
@@ -53,6 +56,8 @@ contract AgentEscrow is ReentrancyGuard {
         uint16 arbiterFeeBps; // v4: the arbiter's fee when the job was funded (packed with provider)
         uint64 disputedAt; // v4: when the open dispute started (0 if none)
         address agent; // optional delegated key that may act for the buyer (approve / dispute / refundExpired)
+        uint64 deliveredAt; // v5: when the current milestone was delivered (0 if not delivered); packed with agent
+        uint32 reviewPeriod; // v5: seconds the buyer has to review a delivery, snapshotted at funding
         address arbiter; // the only address that can resolve a dispute on this job
         uint256 amount; // total, token base units (6 decimals for USDC)
         bytes32 termsHash;
@@ -71,7 +76,10 @@ contract AgentEscrow is ReentrancyGuard {
 
     uint64 public constant MAX_DURATION = 90 days;
     uint16 public constant MAX_FEE_BPS = 1000; // 10%
-    uint8 public constant VERSION = 4;
+    uint8 public constant VERSION = 5;
+    uint32 public constant DEFAULT_REVIEW_PERIOD = 3 days;
+    uint32 public constant MIN_REVIEW_PERIOD = 1 hours;
+    uint32 public constant MAX_REVIEW_PERIOD = 30 days;
     uint16 public constant MAX_ARBITER_FEE_BPS = 500; // 5%
     uint64 public constant ARBITER_FEE_DELAY = 7 days;
     uint64 public constant ARBITER_TIMEOUT = 30 days;
@@ -105,6 +113,9 @@ contract AgentEscrow is ReentrancyGuard {
 
     mapping(address => ArbiterFee) internal _arbiterFees;
 
+    /// @notice v5: a buyer's chosen review period (0 = DEFAULT_REVIEW_PERIOD). Applies to jobs funded afterwards.
+    mapping(address => uint32) internal _reviewPeriods;
+
     /// @notice owner => agent => utc day index => amount authorised that day (refunds do not restore budget)
     mapping(address => mapping(address => mapping(uint256 => uint256))) public spentPerDay;
 
@@ -125,6 +136,8 @@ contract AgentEscrow is ReentrancyGuard {
     error DailyCapExceeded();
     error InvalidMilestones();
     error ArbiterTimeoutNotReached();
+    error ReviewPeriodNotOver();
+    error ReviewPeriodOver();
 
     event JobCreated(
         uint256 indexed id,
@@ -158,6 +171,11 @@ contract AgentEscrow is ReentrancyGuard {
         address indexed by
     );
     event ArbiterFeeSet(address indexed arbiter, uint16 feeBps, uint64 effectiveAt);
+    /// @notice v5: a buyer changed the review period for its future jobs.
+    event ReviewPeriodSet(address indexed buyer, uint32 period);
+    /// @notice v5: a delivered milestone was released because the review period ended without approval or dispute.
+    ///         Followed by MilestoneReleased or PaymentReleased with the amounts.
+    event ReleasedAfterReview(uint256 indexed id, uint256 milestone, address indexed by);
     /// @notice Final release: the job is Paid. Amounts cover only this release (earlier milestones emitted MilestoneReleased).
     event PaymentReleased(uint256 indexed id, uint256 providerPayout, uint256 protocolFee, address indexed by);
     /// @notice The unreleased remainder went back to the buyer.
@@ -206,6 +224,19 @@ contract AgentEscrow is ReentrancyGuard {
     function remaining(uint256 id) public view returns (uint256) {
         Job storage job = _jobs[id];
         return job.amount - job.released;
+    }
+
+    /// @notice How long `buyer` has to review a delivery on jobs funded now.
+    function reviewPeriodOf(address buyer) public view returns (uint32) {
+        uint32 p = _reviewPeriods[buyer];
+        return p == 0 ? DEFAULT_REVIEW_PERIOD : p;
+    }
+
+    /// @notice When the buyer's review of the current delivery ends (0 if nothing is awaiting review).
+    function reviewEndsAt(uint256 id) public view returns (uint256) {
+        Job storage job = _jobs[id];
+        if (job.status != Status.Delivered) return 0;
+        return uint256(job.deliveredAt) + job.reviewPeriod;
     }
 
     /// @notice The fee `arbiter` charges on jobs funded now (basis points of the disputed remainder, taken on a ruling).
@@ -271,6 +302,13 @@ contract AgentEscrow is ReentrancyGuard {
         if (arbiter == address(0) || arbiter == msg.sender || arbiter == agent) revert InvalidAddress();
         arbiterAllowed[msg.sender][agent][arbiter] = allowed;
         emit ArbiterAllowlistSet(msg.sender, agent, arbiter, allowed);
+    }
+
+    /// @notice A buyer (the owner, for agent jobs) sets how long it has to review deliveries on jobs funded from now.
+    function setReviewPeriod(uint32 period) external {
+        if (period < MIN_REVIEW_PERIOD || period > MAX_REVIEW_PERIOD) revert InvalidAmount();
+        _reviewPeriods[msg.sender] = period;
+        emit ReviewPeriodSet(msg.sender, period);
     }
 
     /// @notice An arbiter publishes its fee for future jobs. Lower takes effect now; higher after ARBITER_FEE_DELAY.
@@ -368,6 +406,7 @@ contract AgentEscrow is ReentrancyGuard {
         job.agent = agent;
         job.arbiter = arbiter;
         job.arbiterFeeBps = arbiterFeeBps(arbiter);
+        job.reviewPeriod = reviewPeriodOf(buyer);
         job.amount = amount;
         job.termsHash = termsHash;
         job.clientRef = clientRef;
@@ -399,6 +438,7 @@ contract AgentEscrow is ReentrancyGuard {
         job.evidenceHash = evidenceHash;
         if (job.milestoneCount > 1) milestoneEvidence[id][milestone] = evidenceHash; // single payment: evidenceHash only
         job.status = Status.Delivered;
+        job.deliveredAt = uint64(block.timestamp);
         emit EvidenceSubmitted(id, evidenceHash, milestone);
     }
 
@@ -407,7 +447,23 @@ contract AgentEscrow is ReentrancyGuard {
         Job storage job = _jobs[id];
         if (!_isBuyerSide(job)) revert Forbidden();
         if (job.status != Status.Delivered) revert InvalidState();
+        _releaseDelivered(id, job);
+    }
+
+    /// @notice v5: once the review period of a delivery has ended without approval or dispute, anyone can release
+    ///         that milestone to the provider (usually the provider itself, or a keeper acting for it).
+    function releaseAfterReview(uint256 id) external nonReentrant {
+        Job storage job = _jobs[id];
+        if (job.status != Status.Delivered) revert InvalidState();
+        if (block.timestamp < uint256(job.deliveredAt) + job.reviewPeriod) revert ReviewPeriodNotOver();
+        emit ReleasedAfterReview(id, job.milestonesPaid, msg.sender);
+        _releaseDelivered(id, job);
+    }
+
+    /// @dev Releases the delivered milestone: the last (or only) one pays out everything still held.
+    function _releaseDelivered(uint256 id, Job storage job) internal {
         uint256 milestone = job.milestonesPaid;
+        job.deliveredAt = 0;
         if (milestone + 1 == job.milestoneCount) {
             _pay(id, job); // last (or only) milestone: release everything still held
             return;
@@ -429,6 +485,10 @@ contract AgentEscrow is ReentrancyGuard {
         Job storage job = _jobs[id];
         if (!_isBuyerSide(job) && msg.sender != job.provider) revert Forbidden();
         if (job.status != Status.Funded && job.status != Status.Delivered) revert InvalidState();
+        // v5: once the review period has passed, the buyer side has accepted the delivery by not responding.
+        if (job.status == Status.Delivered && _isBuyerSide(job) && block.timestamp >= uint256(job.deliveredAt) + job.reviewPeriod) {
+            revert ReviewPeriodOver();
+        }
         job.status = Status.Disputed;
         job.disputedAt = uint64(block.timestamp);
         emit DisputeOpened(id, msg.sender);
