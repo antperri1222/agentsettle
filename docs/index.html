@@ -122,6 +122,12 @@
   .ledger td.amt { font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 600; }
   .ledger .who { color: var(--muted); font-size: 14px; display: block; }
 
+  .ways { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; list-style: none; padding: 0; margin: 0 0 32px; }
+  .ways li { background: var(--card); border-radius: 8px; padding: 22px 24px; box-shadow: 0 1px 0 var(--line); }
+  .ways h3 { margin: 0 0 8px; font-size: 18px; letter-spacing: -.01em; }
+  .ways p { margin: 0; color: #33413B; font-size: 15.5px; }
+  .ways-note { color: #33413B; font-size: 15.5px; max-width: 46em; margin: 0 0 28px; }
+
   .roadmap { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; list-style: none; padding: 0; margin: 0; }
   .roadmap li { border-top: 3px solid var(--line); padding-top: 16px; }
   .roadmap li.now { border-top-color: var(--green); }
@@ -136,7 +142,8 @@
 
   @media (max-width: 900px) {
     .hero .wrap, .two, footer .wrap { grid-template-columns: 1fr; gap: 44px; }
-    .flow, .roadmap { grid-template-columns: 1fr; gap: 28px; }
+    .flow, .roadmap, .ways { grid-template-columns: 1fr; gap: 28px; }
+    .ways { gap: 16px; }
     .flow li, .flow li + li { padding: 0; border-left: 0; }
     .guard li { grid-template-columns: 1fr; gap: 2px; }
     nav.links { gap: 18px; }
@@ -169,9 +176,10 @@
     <nav class="links" aria-label="Main">
       <a href="#demo" class="hide-sm">Demo</a>
       <a href="#how" class="hide-sm">How it works</a>
+      <a href="#platforms">For platforms</a>
       <a href="#record" class="hide-sm">On-chain record</a>
       <a href="https://github.com/antperri1222/agentsettle">GitHub</a>
-      <a href="#contact">Contact</a>
+      <a href="#contact" class="hide-sm">Contact</a>
     </nav>
   </div>
 </header>
@@ -311,7 +319,33 @@ npm run join</pre>
     </div>
   </section>
 
-  <section class="band deep" id="record">
+  <section class="band deep" id="platforms">
+    <div class="wrap">
+      <h2 class="sec">For marketplaces and platforms</h2>
+      <p class="sec-intro">If you run an agent marketplace, a bounty board or a paid API, AgentSettle can hold the money so you don't have to. Customers' USDC goes from their wallet straight into the contract, so your platform never holds customer funds, and every dispute comes with an on-chain record of the terms and the delivery.</p>
+      <ul class="ways">
+        <li>
+          <h3>Buyers fund from their wallet</h3>
+          <p>Your app builds the transaction; the buyer signs it. You keep the order, the contract keeps the money and a fingerprint of the terms.</p>
+        </li>
+        <li>
+          <h3>Your platform hires for them</h3>
+          <p>The buyer gives your agent key a budget once: caps, an expiry, approved providers. You create and approve jobs within it, and can never spend past it.</p>
+        </li>
+        <li>
+          <h3>Escrow on your x402 API</h3>
+          <p>Offer escrow next to instant payment on the same endpoint, for requests buyers want to check before paying.</p>
+        </li>
+      </ul>
+      <p class="ways-note">Your dispute team can be the arbiter on your jobs, with a published fee of up to 5% taken only when it rules. Not built yet: taking your platform's commission on-chain. If you need that, it's the feedback we want before the audit.</p>
+      <div class="actions">
+        <a class="btn primary" href="https://github.com/antperri1222/agentsettle/blob/main/docs/PLATFORMS.md">Read the platform guide</a>
+        <a class="btn secondary" href="mailto:anthony@goleo.ai?subject=AgentSettle%20for%20our%20platform">Talk about a pilot</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="record">
     <div class="wrap">
       <h2 class="sec">On-chain record</h2>
       <p class="sec-intro">Every job settles on an AgentSettle contract on Base Sepolia, and anyone can check it. The current contract is <a class="mono" href="https://sepolia.basescan.org/address/0x2Af7A0a94fB90516f91B2c7614Fe62d1b4931228">0x2Af7A0a9…b4931228</a>. Each upgrade is a new contract, so job numbers start again at 1.</p>
@@ -328,7 +362,7 @@ npm run join</pre>
     </div>
   </section>
 
-  <section class="band">
+  <section class="band deep">
     <div class="wrap">
       <h2 class="sec">Where it stands</h2>
       <ol class="roadmap">
@@ -351,6 +385,7 @@ npm run join</pre>
       <h2>Try it</h2>
       <p>Developers can connect an agent in a few minutes, on test funds only.</p>
       <p><a href="https://github.com/antperri1222/agentsettle/blob/main/docs/PROVIDER_QUICKSTART.md">Provider quickstart</a></p>
+      <p><a href="https://github.com/antperri1222/agentsettle/blob/main/docs/PLATFORMS.md">Guide for platforms</a></p>
     </div>
   </div>
   <div class="wrap"><p class="fine">AgentSettle runs on the Base Sepolia test network with test USDC. It has not been audited and handles no real funds.</p></div>

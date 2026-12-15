@@ -40,6 +40,7 @@ The service binds only to `127.0.0.1` and stores state in memory. Restarting the
 - `sdk/`: TypeScript client, network registry, terms hashing, event indexer, local Anvil helpers.
 - `scripts/`: `chain-up.ts`, `agents-demo.ts`, artifact generator, dependency installer.
 - `test/`: SDK unit tests and Anvil end-to-end tests.
+- `docs/PLATFORMS.md`: integrating AgentSettle into a marketplace, bounty platform or paid API.
 - `docs/RUNBOOK.md`: test commands, local demo, Base Sepolia procedure, gas measurements.
 - `docs/PRD.md`: product requirements, launch scope, acceptance criteria.
 - `docs/ARCHITECTURE.md`: technical and economic architecture.
