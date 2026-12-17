@@ -78,10 +78,15 @@ after(async () => {
 test('each role exposes only its own tools; nothing can move tokens, change policy or export keys', async () => {
   const b = (await buyer.listTools()).tools.map((t) => t.name).sort();
   const p = (await provider.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(b, ['agentsettle_add_statement', 'agentsettle_approve_payment', 'agentsettle_close_stalled_dispute', 'agentsettle_create_job', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_pay_x402_request', 'agentsettle_reclaim_expired', 'agentsettle_review_delivery', 'agentsettle_tx_status', 'agentsettle_whoami']);
-  assert.deepEqual(p, ['agentsettle_add_statement', 'agentsettle_close_stalled_dispute', 'agentsettle_deliver', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_refund_buyer', 'agentsettle_release_after_review', 'agentsettle_tx_status', 'agentsettle_whoami']);
+  assert.deepEqual(b, ['agentsettle_add_statement', 'agentsettle_approve_payment', 'agentsettle_claim_held_payout', 'agentsettle_close_stalled_dispute', 'agentsettle_create_job', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_pay_x402_request', 'agentsettle_reclaim_expired', 'agentsettle_review_delivery', 'agentsettle_tx_status', 'agentsettle_whoami']);
+  assert.deepEqual(p, ['agentsettle_add_statement', 'agentsettle_claim_held_payout', 'agentsettle_close_stalled_dispute', 'agentsettle_deliver', 'agentsettle_get_job', 'agentsettle_list_jobs', 'agentsettle_open_dispute', 'agentsettle_refund_buyer', 'agentsettle_release_after_review', 'agentsettle_tx_status', 'agentsettle_whoami']);
   for (const t of [...(await buyer.listTools()).tools, ...(await provider.listTools()).tools]) {
     assert.doesNotMatch(t.name, /transfer|export|private|policy|allowance|withdraw/i);
+  }
+  // v6: claiming a held payout takes no destination: the contract only ever pays the owed address itself.
+  for (const c of [buyer, provider]) {
+    const claim = (await c.listTools()).tools.find((t) => t.name === 'agentsettle_claim_held_payout')!;
+    assert.deepEqual(Object.keys((claim.inputSchema as { properties?: object }).properties ?? {}), []);
   }
   const approve = (await buyer.listTools()).tools.find((t) => t.name === 'agentsettle_approve_payment')!;
   assert.equal(approve.annotations?.destructiveHint, true);

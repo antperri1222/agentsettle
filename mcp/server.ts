@@ -198,6 +198,8 @@ const HINTS: Record<string, string> = {
   ReviewPeriodOver: 'The review period for this delivery has ended, so it counts as accepted: the buyer can approve it but can no longer dispute it.',
   ReviewPeriodNotOver: 'The buyer still has time to review this delivery; check review_ends_at on the job.',
   InsufficientGas: 'Nothing was sent and nothing changed on-chain. Once the wallet has a little ETH, retry the same call.',
+  NothingOwed: 'The escrow holds nothing for this wallet: every payout to it was delivered.',
+  TransferOutOfGas: 'A payout ran out of gas, so the whole call was undone and nothing changed. Retry it; the client estimates gas automatically.',
 };
 
 function fail(e: unknown) {
@@ -419,6 +421,15 @@ server.registerTool('agentsettle_whoami', {
       testnet_only: true,
     };
     if (role === 'provider') out.wallet_usdc_balance = formatUsdcUnits(await client.tokenBalance(me)); // what you've been paid
+    // v6: payouts the escrow could not deliver (e.g. the address was blocklisted by the token issuer) wait here.
+    const owedTo = role === 'provider' ? me : owner;
+    if (owedTo) {
+      const held = await client.owed(owedTo).catch(() => 0n);
+      if (held > 0n) {
+        out.owed_by_escrow_usdc = formatUsdcUnits(held);
+        out.owed_note = `A payout to ${owedTo} could not be delivered when its job settled, so the escrow holds it. Claim it with agentsettle_claim_held_payout; it can only ever go to that address.`;
+      }
+    }
     const gas = await client.gasCheck(me).catch(() => null);
     if (gas && !gas.enough) out.gas_warning = `${gas.message} Until then this wallet cannot send transactions${role === 'provider' ? ' (deliver, refund, dispute)' : ''}.`;
     if (role === 'buyer' && owner) {
@@ -447,6 +458,24 @@ server.registerTool('agentsettle_whoami', {
     return ok(out);
   } catch (e) { return fail(e); }
 });
+
+server.registerTool('agentsettle_claim_held_payout', {
+  title: 'Claim a payout the escrow is holding',
+  description: role === 'buyer'
+    ? 'If a refund to the owner could not be delivered when a job settled (for example, the token issuer had blocked the address), the escrow holds it as owed. This pays it out to the owner\'s own address; it cannot be sent anywhere else. Fails while transfers to that address still fail. agentsettle_whoami shows any owed balance.'
+    : 'If a payout to you could not be delivered when a job settled (for example, the token issuer had blocked your address), the escrow holds it as owed. This pays it out to your own address; it cannot be sent anywhere else. Fails while transfers to your address still fail. agentsettle_whoami shows any owed balance.',
+  inputSchema: {},
+  annotations: WRITE,
+}, async () => exclusive(async () => {
+  try {
+    const account = role === 'provider' ? me : owner;
+    if (!account) throw new AgentSettleError('Forbidden', 'No owner address is configured for this buyer agent');
+    const held = await client.owed(account);
+    if (held === 0n) throw new AgentSettleError('NothingOwed', 'The escrow holds nothing for this address');
+    const r = await client.withdrawOwed(account);
+    return ok({ withdrawn_usdc: formatUsdcUnits(held), to: account, ...tx(r) });
+  } catch (e) { return fail(e); }
+}));
 
 server.registerTool('agentsettle_list_jobs', {
   title: 'List my jobs',

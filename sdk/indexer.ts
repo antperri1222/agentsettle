@@ -60,6 +60,8 @@ export interface IndexedJob {
   arbiterFee: string | null;
   /** How a dispute ended (v4): the provider's share in basis points, and whether it timed out without a ruling. */
   ruling: { providerShareBps: number; timedOut: boolean } | null;
+  /** v6: payouts that could not be delivered (e.g. a blocklisted recipient) and are held as owed to that address. */
+  deferred: { recipient: Address; amount: string }[];
   events: IndexedEvent[];
 }
 
@@ -315,7 +317,7 @@ export class EscrowIndexer {
             termsHash: a.termsHash, clientRef: a.clientRef, evidenceHash: null, status: 'Funded', settled: false,
             payout: null, fee: null, totalGasCostWei: '0', events: [],
             milestones: [{ amount: formatUsdcUnits(a.amount), evidenceHash: null, released: false }], milestonesPaid: 0,
-            remaining: formatUsdcUnits(a.amount), refunded: null, arbiterFee: null, ruling: null,
+            remaining: formatUsdcUnits(a.amount), refunded: null, arbiterFee: null, ruling: null, deferred: [],
           };
           ev.detail = { amount: formatUsdcUnits(a.amount), viaAgent: job.agent ? 'yes' : 'no' };
           map.set(id, job);
@@ -361,6 +363,11 @@ export class EscrowIndexer {
           break;
         case 'JobRefunded':
           if (job) { job.status = 'Refunded'; job.settled = isCommitted; job.remaining = '0'; job.refunded = formatUsdcUnits(log.args.amount); ev.detail = { amount: formatUsdcUnits(log.args.amount) }; }
+          break;
+        case 'PaymentDeferred':
+          // v6: the job still settled; this part waits in the escrow until the recipient can receive it.
+          if (job) job.deferred.push({ recipient: getAddress(log.args.recipient), amount: formatUsdcUnits(log.args.amount) });
+          ev.detail = { recipient: getAddress(log.args.recipient), amount: formatUsdcUnits(log.args.amount), reason: 'transfer failed; held as owed' };
           break;
         case 'ReleasedAfterReview':
           // The amounts follow in MilestoneReleased / PaymentReleased; this records why the money moved.

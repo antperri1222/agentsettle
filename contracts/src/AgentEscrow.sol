@@ -19,6 +19,9 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
  *      v5: a review period. Each buyer sets how long they have to review a delivery (default 3 days, 1 hour to
  *      30 days), snapshotted into each job when it is funded. If the buyer neither approves nor disputes within that
  *      time, the delivered milestone can be released to the provider, and the buyer can no longer dispute it.
+ *      v6: a payout that fails (e.g. the token issuer has blocklisted the recipient) no longer reverts the settlement.
+ *      The amount is recorded as `owed` to that recipient and the other parties are paid as usual. The recipient can
+ *      withdraw it later with withdrawOwed, only to its own address.
  *      v3: a job can be split into up to MAX_MILESTONES milestones (e.g. 30% draft, 70% final). The provider delivers
  *      and the buyer approves one milestone at a time, and each approval releases that milestone's amount. A dispute,
  *      refund or ruling only ever concerns what has not been released yet. A one-milestone job behaves exactly like v2.
@@ -76,7 +79,7 @@ contract AgentEscrow is ReentrancyGuard {
 
     uint64 public constant MAX_DURATION = 90 days;
     uint16 public constant MAX_FEE_BPS = 1000; // 10%
-    uint8 public constant VERSION = 5;
+    uint8 public constant VERSION = 6;
     uint32 public constant DEFAULT_REVIEW_PERIOD = 3 days;
     uint32 public constant MIN_REVIEW_PERIOD = 1 hours;
     uint32 public constant MAX_REVIEW_PERIOD = 30 days;
@@ -119,6 +122,12 @@ contract AgentEscrow is ReentrancyGuard {
     /// @notice owner => agent => utc day index => amount authorised that day (refunds do not restore budget)
     mapping(address => mapping(address => mapping(uint256 => uint256))) public spentPerDay;
 
+    /// @notice v6: payouts that could not be delivered when a job settled (for example, the recipient is on the
+    ///         token's blocklist). Only ever withdrawable to the same address, never redirected.
+    mapping(address => uint256) public owed;
+    /// @notice v6: sum of all `owed` balances. The escrow holds exactly open-job amounts plus this.
+    uint256 public totalOwed;
+
     error InvalidAddress();
     error InvalidAmount();
     error InvalidDeadline();
@@ -138,6 +147,8 @@ contract AgentEscrow is ReentrancyGuard {
     error ArbiterTimeoutNotReached();
     error ReviewPeriodNotOver();
     error ReviewPeriodOver();
+    error NothingOwed();
+    error TransferOutOfGas();
 
     event JobCreated(
         uint256 indexed id,
@@ -180,6 +191,11 @@ contract AgentEscrow is ReentrancyGuard {
     event PaymentReleased(uint256 indexed id, uint256 providerPayout, uint256 protocolFee, address indexed by);
     /// @notice The unreleased remainder went back to the buyer.
     event JobRefunded(uint256 indexed id, uint256 amount, address indexed by);
+    /// @notice v6: a payout of job `id` to `recipient` failed, so it was recorded as owed instead. The job still
+    ///         settled; the recipient (or anyone for it) can call withdrawOwed once transfers to it succeed.
+    event PaymentDeferred(uint256 indexed id, address indexed recipient, uint256 amount);
+    /// @notice v6: an owed balance was paid out to its owner.
+    event OwedWithdrawn(address indexed account, uint256 amount, address indexed by);
     event PolicySet(
         address indexed owner, address indexed agent, uint128 perJobCap, uint128 dailyCap, uint64 expiresAt
     );
@@ -475,8 +491,8 @@ contract AgentEscrow is ReentrancyGuard {
         job.status = Status.Funded;
         (uint256 payout, uint256 fee) = quote(amount);
         emit MilestoneReleased(id, milestone, payout, fee, msg.sender);
-        usdc.safeTransfer(job.provider, payout);
-        if (fee != 0) usdc.safeTransfer(treasury, fee);
+        _send(id, job.provider, payout);
+        _send(id, treasury, fee);
     }
 
     /// @notice A party can dispute a funded or delivered job; only the job's named arbiter decides, and only about
@@ -539,8 +555,8 @@ contract AgentEscrow is ReentrancyGuard {
         job.milestonesPaid = job.milestoneCount;
         (uint256 payout, uint256 fee) = quote(amount);
         emit PaymentReleased(id, payout, fee, msg.sender);
-        usdc.safeTransfer(job.provider, payout);
-        if (fee != 0) usdc.safeTransfer(treasury, fee);
+        _send(id, job.provider, payout);
+        _send(id, treasury, fee);
     }
 
     /// @dev Divides everything still held: arbiter fee first, then provider share (minus protocol fee) and buyer refund.
@@ -552,10 +568,10 @@ contract AgentEscrow is ReentrancyGuard {
         job.released = job.amount;
         if (providerShareBps == 10_000) job.milestonesPaid = job.milestoneCount;
         emit DisputeResolved(id, providerShareBps, payout, fee, refund, arbiterFee, timedOut, msg.sender);
-        if (payout != 0) usdc.safeTransfer(job.provider, payout);
-        if (fee != 0) usdc.safeTransfer(treasury, fee);
-        if (refund != 0) usdc.safeTransfer(job.buyer, refund);
-        if (arbiterFee != 0) usdc.safeTransfer(job.arbiter, arbiterFee);
+        _send(id, job.provider, payout);
+        _send(id, treasury, fee);
+        _send(id, job.buyer, refund);
+        _send(id, job.arbiter, arbiterFee);
     }
 
     /// @dev Returns everything still held to the buyer. Milestones already released stay with the provider.
@@ -563,6 +579,31 @@ contract AgentEscrow is ReentrancyGuard {
         uint256 amount = job.amount - job.released;
         job.status = Status.Refunded;
         emit JobRefunded(id, amount, msg.sender);
-        usdc.safeTransfer(job.buyer, amount);
+        _send(id, job.buyer, amount);
+    }
+
+    /// @notice v6: pays out `account`'s owed balance to `account` itself. Anyone may call it (a keeper, or the
+    ///         account); the funds can only go to that account. Reverts while transfers to it still fail.
+    function withdrawOwed(address account) external nonReentrant {
+        uint256 amount = owed[account];
+        if (amount == 0) revert NothingOwed();
+        owed[account] = 0;
+        totalOwed -= amount;
+        emit OwedWithdrawn(account, amount, msg.sender);
+        usdc.safeTransfer(account, amount);
+    }
+
+    /// @dev v6: pays `to`, or records the amount as owed if the transfer fails, so one recipient that cannot
+    ///      receive (e.g. blocklisted by the token issuer) never blocks the other parties' settlement.
+    function _send(uint256 id, address to, uint256 amount) internal {
+        if (amount == 0) return;
+        uint256 gasBefore = gasleft();
+        if (usdc.trySafeTransfer(to, amount)) return;
+        // A transfer that ran out of gas leaves at most 1/64 of the gas forwarded. Revert rather than defer, so a
+        // caller cannot force a deferral by sending too little gas.
+        if (gasleft() <= gasBefore / 63) revert TransferOutOfGas();
+        owed[to] += amount;
+        totalOwed += amount;
+        emit PaymentDeferred(id, to, amount);
     }
 }

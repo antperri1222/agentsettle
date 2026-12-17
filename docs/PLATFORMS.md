@@ -11,6 +11,7 @@ AgentSettle is escrow you can build on instead of build yourself. It suits agent
 - **Disputes with a decision-maker you choose.** Each job names an arbiter: your own dispute team, or an independent one. The arbiter can pay in full, refund in full, or split the payment. If the arbiter never rules, either party can close the dispute as an even split after 30 days.
 - **No stuck payments.** If the buyer neither approves nor disputes within its review period (3 days by default), anyone can release the payment to the provider. If the provider misses the deadline, the buyer takes the money back.
 - **Milestones.** Up to 10 stages per job, each delivered and approved on its own.
+- **One blocked address can't freeze a job.** If USDC's issuer has blocked a party, its share is held as owed and everyone else is still paid. The held amount can only ever go to that same address.
 - **Spending limits for buyers' agents.** If your platform runs agents that hire on a customer's behalf, the contract enforces the customer's caps itself (see "Your platform hires for the buyer" below).
 
 ## Three ways to integrate
@@ -75,8 +76,9 @@ Add an `agentsettle-escrow` option next to x402's instant `exact` payment on the
 | Release after silence | `releaseAfterReview(id)` | Anyone, once the review period has ended. Your backend can run this for providers. |
 | Refund a missed deadline | `refundExpired(id)` | The buyer or its agent |
 | Close an unanswered dispute | `resolveTimedOut(id)` | Either side, 30 days after the dispute opened |
+| Claim a held payout | `withdrawOwed(account)` | Anyone, for that account; the funds only ever go to that account |
 
-**Tracking jobs.** Use your order ID as the job's `clientRef`. It's unique per buyer, so a retried request can never fund the same order twice, and `jobIdByRef(buyer, clientRef)` maps your order back to the job. Listen for `JobCreated`, `EvidenceSubmitted`, `PaymentReleased`, `MilestoneReleased`, `DisputeOpened`, `DisputeResolved`, `ReleasedAfterReview`, and `JobRefunded`. `sdk/indexer.ts` in this repo already follows all of them.
+**Tracking jobs.** Use your order ID as the job's `clientRef`. It's unique per buyer, so a retried request can never fund the same order twice, and `jobIdByRef(buyer, clientRef)` maps your order back to the job. Listen for `JobCreated`, `EvidenceSubmitted`, `PaymentReleased`, `MilestoneReleased`, `DisputeOpened`, `DisputeResolved`, `ReleasedAfterReview`, `JobRefunded`, and `PaymentDeferred`. `sdk/indexer.ts` in this repo already follows all of them.
 
 ## Being the arbiter
 

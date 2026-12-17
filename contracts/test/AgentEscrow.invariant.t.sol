@@ -3,16 +3,17 @@ pragma solidity ^0.8.24;
 
 import "forge-std/Test.sol";
 import {AgentEscrow} from "../src/AgentEscrow.sol";
-import {MockUSDC} from "../src/MockUSDC.sol";
+import {BlocklistUSDC} from "./mocks/BlocklistUSDC.sol";
 
 /// @dev Drives random sequences of legitimate and illegitimate actions against the escrow.
 contract EscrowHandler is Test {
     AgentEscrow public escrow;
-    MockUSDC public token;
+    BlocklistUSDC public token;
     address public buyer;
     address public provider;
     address public arbiter;
     address public stranger;
+    address public treasury;
 
     uint256 public refNonce;
     uint256 public ghostPaidOut; // provider payouts
@@ -26,14 +27,17 @@ contract EscrowHandler is Test {
     uint256 public reviewReleases;
     uint256 public payCount;
     uint256 public refundCount;
+    uint256 public deferrals; // v6 coverage counters
+    uint256 public withdrawals;
     mapping(uint256 => uint8) public settledCount; // id => number of terminal transitions observed
 
-    constructor(AgentEscrow e, MockUSDC t, address b, address p, address a) {
+    constructor(AgentEscrow e, BlocklistUSDC t, address b, address p, address a, address tr) {
         escrow = e;
         token = t;
         buyer = b;
         provider = p;
         arbiter = a;
+        treasury = tr;
         stranger = makeAddr("inv-stranger");
     }
 
@@ -71,8 +75,38 @@ contract EscrowHandler is Test {
         }
         ms[n - 1] = left;
         vm.prank(buyer);
-        escrow.createJob(provider, arbiter, ms, uint64(block.timestamp + duration), keccak256("t"), bytes32(++refNonce));
-        ghostFunded += amount;
+        try escrow.createJob(provider, arbiter, ms, uint64(block.timestamp + duration), keccak256("t"), bytes32(++refNonce)) {
+            ghostFunded += amount;
+        } catch {} // fails while the buyer is blocklisted
+    }
+
+    /// v6: the token issuer blocks or unblocks a party (blocks are rarer than unblocks, so jobs keep settling).
+    function setBlocked(uint8 whoSeed, uint8 onSeed) external {
+        uint256 r = whoSeed % 4;
+        address who = r == 0 ? buyer : r == 1 ? provider : r == 2 ? arbiter : treasury;
+        token.setBlocked(who, onSeed % 3 == 0);
+    }
+
+    /// v6: anyone pays out a party's owed balance (fails while that party is still blocked).
+    function withdrawOwed(uint8 whoSeed, uint256 callerSeed) external {
+        address[4] memory parties = [buyer, provider, arbiter, treasury];
+        address who = parties[whoSeed % 4];
+        // Prefer a party that is actually owed something, and usually let the issuer unblock it first.
+        for (uint256 i; i < 4; ++i) {
+            address p = parties[(whoSeed + i) % 4];
+            if (escrow.owed(p) > 0) {
+                who = p;
+                if (callerSeed % 3 != 0) token.setBlocked(p, false);
+                break;
+            }
+        }
+        uint256 before = escrow.owed(who);
+        vm.prank(_who(callerSeed, who));
+        try escrow.withdrawOwed(who) {
+            withdrawals++;
+            assertEq(escrow.owed(who), 0);
+            assertGt(before, 0);
+        } catch {}
     }
 
     function deliver(uint256 seed, uint256 whoSeed) external {
@@ -144,6 +178,7 @@ contract EscrowHandler is Test {
         }
         address intended = kind == 1 ? arbiter : (kind == 3 || kind == 5) ? provider : kind == 4 ? (whoSeed % 2 == 0 ? buyer : provider) : buyer;
         address caller = _who(whoSeed, intended);
+        uint256 owedBefore = escrow.totalOwed();
         vm.prank(caller);
         bool ok;
         if (kind == 0) {
@@ -179,6 +214,7 @@ contract EscrowHandler is Test {
             } catch {}
         }
         if (!ok) return;
+        if (escrow.totalOwed() > owedBefore) deferrals++;
         AgentEscrow.Status after_ = escrow.getJob(id).status;
         if (after_ == AgentEscrow.Status.Paid || after_ == AgentEscrow.Status.Refunded || after_ == AgentEscrow.Status.Split) {
             settledCount[id]++;
@@ -210,7 +246,7 @@ contract EscrowHandler is Test {
 
 contract AgentEscrowInvariantTest is Test {
     AgentEscrow internal escrow;
-    MockUSDC internal token;
+    BlocklistUSDC internal token;
     EscrowHandler internal handler;
     address internal buyer = makeAddr("buyer");
     address internal provider = makeAddr("provider");
@@ -220,7 +256,7 @@ contract AgentEscrowInvariantTest is Test {
 
     function setUp() public {
         vm.warp(1_750_000_000);
-        token = new MockUSDC();
+        token = new BlocklistUSDC();
         escrow = new AgentEscrow(address(token), treasury, 50);
         token.mint(buyer, START);
         vm.prank(buyer);
@@ -229,11 +265,11 @@ contract AgentEscrowInvariantTest is Test {
         vm.prank(arbiter);
         escrow.setArbiterFee(200);
         vm.warp(block.timestamp + 7 days);
-        handler = new EscrowHandler(escrow, token, buyer, provider, arbiter);
+        handler = new EscrowHandler(escrow, token, buyer, provider, arbiter, treasury);
         targetContract(address(handler));
     }
 
-    /// Escrow holds exactly the sum of open (non-terminal) job amounts.
+    /// Escrow holds exactly the sum of open (non-terminal) job amounts plus everything owed (v6).
     function invariant_escrowBalanceEqualsOpenJobs() public view {
         uint256 open;
         uint256 n = escrow.nextId();
@@ -244,7 +280,15 @@ contract AgentEscrowInvariantTest is Test {
                     || j.status == AgentEscrow.Status.Disputed
             ) open += j.amount - j.released;
         }
-        assertEq(token.balanceOf(address(escrow)), open);
+        assertEq(token.balanceOf(address(escrow)), open + escrow.totalOwed());
+    }
+
+    /// v6: totalOwed is exactly the sum of the parties' owed balances (only these four can ever be owed).
+    function invariant_owedSumsUp() public view {
+        assertEq(
+            escrow.totalOwed(),
+            escrow.owed(buyer) + escrow.owed(provider) + escrow.owed(arbiter) + escrow.owed(treasury)
+        );
     }
 
     /// No value is created or destroyed across all participants.
@@ -252,17 +296,18 @@ contract AgentEscrowInvariantTest is Test {
         uint256 sum = token.balanceOf(buyer) + token.balanceOf(provider) + token.balanceOf(treasury)
             + token.balanceOf(arbiter) + token.balanceOf(address(escrow));
         assertEq(sum, START);
-        assertEq(token.balanceOf(arbiter), handler.ghostArbiterFees());
+        assertEq(token.balanceOf(arbiter) + escrow.owed(arbiter), handler.ghostArbiterFees());
     }
 
-    /// Ledger matches ghost accounting from successful calls.
+    /// Ledger matches ghost accounting from successful calls. A party's entitlement is what it holds plus what
+    /// it is owed (v6), so a deferred payout counts as paid to it, never as lost.
     function invariant_ghostAccounting() public view {
-        assertEq(token.balanceOf(provider), handler.ghostPaidOut());
-        assertEq(token.balanceOf(treasury), handler.ghostFees());
+        assertEq(token.balanceOf(provider) + escrow.owed(provider), handler.ghostPaidOut());
+        assertEq(token.balanceOf(treasury) + escrow.owed(treasury), handler.ghostFees());
         assertEq(
             token.balanceOf(address(escrow)),
             handler.ghostFunded() - handler.ghostPaidOut() - handler.ghostFees() - handler.ghostRefunded()
-                - handler.ghostArbiterFees()
+                - handler.ghostArbiterFees() + escrow.totalOwed()
         );
     }
 
@@ -288,6 +333,7 @@ contract AgentEscrowInvariantTest is Test {
         totTimeout += handler.timedOutCloses();
         totFee += handler.feeRulings();
         emit log_named_uint("v5 releases after review", handler.reviewReleases());
+        emit log_named_string("v6 deferred settlements / owed withdrawals", string.concat(vm.toString(handler.deferrals()), " / ", vm.toString(handler.withdrawals())));
         emit log_named_string("v4 paths hit (split rulings / timed-out closes / rulings with a fee)", string.concat(vm.toString(handler.splitRulings()), " / ", vm.toString(handler.timedOutCloses()), " / ", vm.toString(handler.feeRulings())));
     }
 

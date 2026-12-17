@@ -16,12 +16,12 @@ Jobs can be split into up to 10 milestones. The contract is live on Base Sepolia
 
 | File | Lines | nSLOC (approx.) | In scope |
 |---|---|---|---|
-| `contracts/src/AgentEscrow.sol` | 568 | ~420 | Yes |
+| `contracts/src/AgentEscrow.sol` | 609 | ~445 | Yes |
 | `contracts/src/MockUSDC.sol` | 19 | — | No (local testing only) |
 | OpenZeppelin v5: `SafeERC20`, `ReentrancyGuard`, `IERC20` | — | — | No (unmodified library code) |
 
 - **Repository:** https://github.com/antperri1222/agentsettle (public, Apache-2.0)
-- **Commit:** the audit will run on a frozen commit, agreed before the start date. The current head is `c1ac9a8`.
+- **Commit:** the audit will run on a frozen commit, agreed before the start date. The current head is shown on the repository's main branch; v6 (this brief) adds deferred payouts for addresses that cannot receive USDC.
 - **Compiler:** Solidity 0.8.24, optimizer on, 200 runs. Built with Foundry.
 - **Target chain:** Base mainnet, using native USDC only (6 decimals, no fee-on-transfer; the contract rejects fee-on-transfer tokens).
 - **Out of scope:** the TypeScript SDK, MCP server, relay, indexer, x402 middleware, and website. These don't hold funds, but the contract's trust boundary assumes they can be compromised.
@@ -42,13 +42,14 @@ Jobs can be split into up to 10 milestones. The contract is live on Base Sepolia
   - maximum job duration of 90 days
 - **Milestones:** each is delivered and released on its own. A dispute and its ruling cover only what is still unreleased.
 - **Idempotency:** `(buyer, clientRef)` is unique, so a retried request can't fund the same order twice.
+- **Payouts that fail (v6):** if a transfer to the provider, buyer, arbiter, or treasury fails (for example, the address is on USDC's blocklist), the amount is recorded in `owed` and the job settles anyway. `withdrawOwed(account)` pays it to that same account once transfers succeed; anyone may call it, and it can never redirect funds. A transfer that fails for lack of gas reverts instead of deferring (`TransferOutOfGas`).
 
 ## Properties we expect to hold
 
 These are checked by Foundry invariant tests in `contracts/test/AgentEscrow.invariant.t.sol`:
 
-1. The escrow's USDC balance equals the sum of unreleased amounts across open jobs (`invariant_escrowBalanceEqualsOpenJobs`).
-2. Total USDC is conserved. Every unit funded ends up with the provider, buyer, treasury, arbiter, or the escrow (`invariant_totalConservation`, `invariant_ghostAccounting`).
+1. The escrow's USDC balance equals the sum of unreleased amounts across open jobs plus `totalOwed` (`invariant_escrowBalanceEqualsOpenJobs`), and `totalOwed` equals the sum of the parties' owed balances (`invariant_owedSumsUp`).
+2. Total USDC is conserved. Every unit funded ends up with the provider, buyer, treasury, arbiter, or the escrow, and a deferred payout counts toward its recipient (`invariant_totalConservation`, `invariant_ghostAccounting`). The handler blocks and unblocks parties at random, as USDC's issuer can.
 3. Released milestones never exceed the job's milestone count or amount (`invariant_milestoneBounds`).
 4. A job settles at most once (`invariant_settleAtMostOnce`).
 
@@ -56,11 +57,11 @@ We also expect these to hold:
 
 - Only the job's arbiter can rule, and only on a disputed job.
 - An agent can never spend beyond its owner's caps or allowlists.
-- Funds can never go to an address other than the job's buyer, provider, arbiter (its fee), or the treasury.
+- Funds can never go to an address other than the job's buyer, provider, arbiter (its fee), or the treasury, including owed balances.
 
 ## Test suite
 
-92 Foundry tests: unit, fuzz (1,000 runs), and invariant tests with a handler that covers rulings, timeouts, fee changes, and review-period releases. To run them:
+105 Foundry tests: unit, fuzz (1,000 runs), and invariant tests with a handler that covers rulings, timeouts, fee changes, review-period releases, and blocklisted parties. To run them:
 
 ```
 npm run setup:contracts && cd contracts && forge test
@@ -68,7 +69,7 @@ npm run setup:contracts && cd contracts && forge test
 
 ## Static analysis already run
 
-Slither 0.11 with all 102 detectors, on `c1ac9a8`: **no high- or medium-severity findings.** It reported 12 informational results:
+Slither 0.11 with all 102 detectors, on v5 and again on v6: **no high- or medium-severity findings.** It reported 12 informational results:
 - block-timestamp comparisons, which are intended (deadlines and review periods are measured in hours to days)
 - mixed pragma versions inside OpenZeppelin dependencies
 
@@ -76,7 +77,7 @@ Slither 0.11 with all 102 detectors, on `c1ac9a8`: **no high- or medium-severity
 
 These are documented in [THREAT_MODEL.md](THREAT_MODEL.md). We'd like your view on each:
 
-- **USDC blocklist.** If Circle blocklists the provider, payouts revert, and the job stays stuck until the arbiter refunds. If the buyer is blocklisted, refunds revert. A pull-payment design would isolate this. *We're deciding whether to change this before the freeze.*
+- **USDC blocklist: addressed in v6** with deferred payouts (see Design). We'd value review of `_send`'s out-of-gas check (`gasleft() <= gasBefore / 63`) and of whether any path can leave `totalOwed` out of step with the balance.
 - **Daily-cap boundary.** UTC day buckets allow up to 2× the daily cap to be spent across midnight.
 - **Agent self-approval.** A compromised agent key can approve a colluding provider on its allowlist, up to the policy caps.
 - **Arbiter power.** Within a disputed job, the arbiter decides the split, and there is no appeal. It can't touch other jobs or send funds anywhere else.

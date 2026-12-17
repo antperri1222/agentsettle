@@ -455,6 +455,12 @@ export class AgentSettleClient {
   async reviewPeriodOf(buyer: Address): Promise<bigint> {
     return BigInt(await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'reviewPeriodOf', args: [buyer] }) as number);
   }
+  /** v6: USDC (base units) held for `account` because a payout to it failed (e.g. a blocklisted address). */
+  async owed(account: Address): Promise<bigint> {
+    return await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'owed', args: [account] }) as bigint;
+  }
+  /** v6: pays `account`'s owed balance to `account` itself (anyone may call; funds never go elsewhere). */
+  withdrawOwed(account: Address) { return this.send('withdrawOwed', this.escrow, agentEscrowAbi, 'withdrawOwed', [account]); }
   /** An arbiter publishes its fee (basis points, max 500). Lower applies now; higher after 7 days. */
   setArbiterFee(bps: number) { return this.send('setArbiterFee', this.escrow, agentEscrowAbi, 'setArbiterFee', [bps]); }
   refundExpired(id: bigint) { return this.send('refundExpired', this.escrow, agentEscrowAbi, 'refundExpired', [id]); }

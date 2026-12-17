@@ -697,7 +697,7 @@ contract AgentEscrowTest is Test {
         vm.prank(buyer);
         uint256 id = escrow.createJob(provider, arbiter, _m(FIVE_USDC), dl, TERMS, ref);
         assertEq(escrow.getJob(id).arbiter, arbiter);
-        assertEq(escrow.VERSION(), 5);
+        assertEq(escrow.VERSION(), 6);
     }
 
     function testArbiterMustBeAThirdParty() public {
