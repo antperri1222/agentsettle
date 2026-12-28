@@ -174,6 +174,7 @@ contract AgentEscrow is ReentrancyGuard {
     error MarketplaceNotAllowed();
     error InvalidOptions();
     error ApprovalRequired();
+    error NothingDelivered();
     error TransferOutOfGas();
 
     event JobCreated(
@@ -664,12 +665,15 @@ contract AgentEscrow is ReentrancyGuard {
         _sendCommission(id, commission);
     }
 
-    /// @notice A party can dispute a funded or delivered job; only the job's named arbiter decides, and only about
-    ///         the unreleased remainder (milestones already approved stay paid).
+    /// @notice The buyer side can dispute a funded or delivered job, the provider only a delivered one. Only the job's
+    ///         named arbiter decides, and only about the unreleased remainder (milestones already approved stay paid).
     function dispute(uint256 id) external {
         Job storage job = _jobs[id];
         if (!_isBuyerSide(job) && msg.sender != job.provider) revert Forbidden();
         if (job.status != Status.Funded && job.status != Status.Delivered) revert InvalidState();
+        // v7: a provider that has not delivered the current milestone cannot dispute. Otherwise it could block the buyer's
+        // refund of a missed deadline and collect the timeout share for nothing if the arbiter never ruled.
+        if (job.status == Status.Funded && msg.sender == job.provider) revert NothingDelivered();
         // v5: once the review period has passed, the buyer side has accepted the delivery by not responding.
         // v7: unless the job requires explicit approval. Then silence means nothing, and either side can still dispute.
         if (

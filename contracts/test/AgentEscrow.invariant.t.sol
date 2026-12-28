@@ -147,8 +147,13 @@ contract EscrowHandler is Test {
 
     function dispute(uint256 seed, uint256 whoSeed) external {
         uint256 id = seed % 2 == 0 ? _pickOpen(seed / 2) : _pick(seed / 2);
-        vm.prank(_who(whoSeed, whoSeed % 2 == 0 ? buyer : provider));
-        try escrow.dispute(id) {} catch {}
+        address who = _who(whoSeed, whoSeed % 2 == 0 ? buyer : provider);
+        AgentEscrow.Status before = escrow.getJob(id).status;
+        vm.prank(who);
+        try escrow.dispute(id) {
+            // v7: a provider only ever gets into a dispute with a delivery on record.
+            if (who == provider) assertEq(uint8(before), uint8(AgentEscrow.Status.Delivered));
+        } catch {}
     }
 
     uint16 internal nextShare;

@@ -159,6 +159,7 @@ contract AgentEscrowV7Test is Test {
         o.commissionBps = commission;
         uint256 before = token.balanceOf(buyer);
         uint256 id = _create(_ms(amount, 0), o);
+        _deliver(id);
         _dispute(id, provider);
         vm.prank(arbiter);
         escrow.resolve(id, share);
@@ -268,6 +269,52 @@ contract AgentEscrowV7Test is Test {
         vm.prank(arbiter);
         escrow.resolve(id, 10_000);
         assertEq(_status(id), uint8(AgentEscrow.Status.Paid));
+    }
+
+    // ───────────── a provider that delivered nothing (reported 2026-12-27) ─────────────
+
+    /// The reported attack: miss the deadline, dispute to block the refund, wait out a silent arbiter, take the
+    /// timeout share. It must fail at the dispute, whatever the timeout share is, and the buyer gets everything back.
+    function testProviderCannotDisputeWithoutDelivering() public {
+        for (uint16 share = 0; share <= 10_000; share += 5000) {
+            AgentEscrow.JobOptions memory o = _opts();
+            o.timeoutProviderShareBps = share;
+            uint256 before = token.balanceOf(buyer);
+            uint256 id = _create(_ms(100e6, 0), o);
+            vm.prank(provider);
+            vm.expectRevert(AgentEscrow.NothingDelivered.selector); // before the deadline
+            escrow.dispute(id);
+            vm.warp(block.timestamp + 11 days);
+            vm.prank(provider);
+            vm.expectRevert(AgentEscrow.NothingDelivered.selector); // and after it
+            escrow.dispute(id);
+            vm.prank(buyer);
+            escrow.refundExpired(id);
+            assertEq(token.balanceOf(buyer), before);
+        }
+        assertEq(token.balanceOf(provider), 0);
+    }
+
+    /// Delivering an earlier milestone does not open the door for a later one.
+    function testProviderCannotDisputeAnUndeliveredSecondMilestone() public {
+        uint256 id = _create(_ms(40e6, 60e6), _opts());
+        _deliver(id);
+        vm.prank(buyer);
+        escrow.approve(id);
+        vm.prank(provider);
+        vm.expectRevert(AgentEscrow.NothingDelivered.selector);
+        escrow.dispute(id);
+        vm.warp(block.timestamp + 11 days);
+        uint256 before = token.balanceOf(buyer);
+        vm.prank(buyer);
+        escrow.refundExpired(id);
+        assertEq(token.balanceOf(buyer) - before, 60e6);
+    }
+
+    function testBuyerCanStillDisputeBeforeDelivery() public {
+        uint256 id = _create(_ms(100e6, 0), _opts());
+        _dispute(id, buyer);
+        assertEq(_status(id), uint8(AgentEscrow.Status.Disputed));
     }
 
     // ───────────── options: storage, defaults, validation ─────────────

@@ -124,6 +124,19 @@ test('MCP: a standard job shows no special terms', async () => {
   assert.deepEqual((await owner.getJob(BigInt(c.data.job_id))).options, { ...DEFAULT_JOB_OPTIONS });
 });
 
+test('MCP: a provider that delivered nothing cannot dispute to block the refund', async () => {
+  const c = await call(buyerMcp, 'agentsettle_create_job', { provider: d.roles.providerAgent, amount_usdc: '1', description: 'Never delivered', acceptance_criteria: ['Done'], deadline_hours: 1 });
+  const id = Number(c.data.job_id);
+  const seen = await call(providerMcp, 'agentsettle_get_job', { job_id: id });
+  assert.ok(!seen.data.next_actions.some((a: string) => a.startsWith('agentsettle_open_dispute')), 'not offered');
+  await jump(7200n);
+  const tried = await call(providerMcp, 'agentsettle_open_dispute', { job_id: id, reason: 'Trying to block the refund' });
+  assert.equal(tried.data.error, 'NothingDelivered');
+  await assert.rejects(provider.dispute(BigInt(id)), { code: 'NothingDelivered' }, 'the contract refuses it too');
+  const back = await call(buyerMcp, 'agentsettle_reclaim_expired', { job_id: id });
+  assert.equal(back.data.status, 'Refunded', JSON.stringify(back.data));
+});
+
 test('MCP: with explicit approval, a silent buyer is never charged automatically; the timeout outcome is the one agreed', async () => {
   const c = await call(buyerMcp, 'agentsettle_create_job', {
     provider: d.roles.providerAgent, amount_usdc: '1', description: 'Needs a real decision', acceptance_criteria: ['Reviewed by a person'],

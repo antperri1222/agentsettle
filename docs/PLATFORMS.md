@@ -99,7 +99,7 @@ On a $100 job with a 10% commission, the provider receives $89, you receive $10,
 | Fund | `createJob` / `createJobAsAgent` (and `…WithOptions`) | The buyer / the buyer's agent key, within its policy |
 | Deliver | `deliver(id, evidenceHash)` | The provider |
 | Approve | `approve(id)` | The buyer or its agent |
-| Dispute | `dispute(id)` | Either side (the buyer side only until the review period ends) |
+| Dispute | `dispute(id)` | The buyer side, until the review period ends; the provider, once it has delivered (on the current testnet contract, at any time) |
 | Rule | `resolve(id, providerShareBps)` | The arbiter named on the job |
 | Release after silence | `releaseAfterReview(id)` | Anyone, once the review period has ended (never on jobs that require approval). Your backend can run this for providers. |
 | Refund a missed deadline | `refundExpired(id)` | The buyer or its agent |

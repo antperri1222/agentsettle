@@ -197,6 +197,7 @@ const HINTS: Record<string, string> = {
   InvalidDeadline: 'Deadline must be in the future and at most 90 days away.',
   ReviewPeriodOver: 'The review period for this delivery has ended, so it counts as accepted: the buyer can approve it but can no longer dispute it.',
   ReviewPeriodNotOver: 'The buyer still has time to review this delivery; check review_ends_at on the job.',
+  NothingDelivered: 'A provider can only dispute after delivering the current milestone. Deliver your work first with agentsettle_deliver, or return the money with agentsettle_refund_buyer.',
   ApprovalRequired: 'This job only pays after the buyer approves or the arbiter rules. If the buyer has gone quiet, open a dispute with agentsettle_open_dispute so the arbiter can decide.',
   MarketplaceNotAllowed: 'The owner has not allowed this agent to pay that marketplace this commission. The owner must run `npm run owner -- allow-marketplace <address> <maxPercent>`.',
   InvalidOptions: 'A commission needs a marketplace address (and the other way round) and can be at most 30%; the arbiter can be given 7 to 90 days.',
@@ -343,7 +344,7 @@ function nextActions(j: Job, now: bigint): string[] {
     ];
   }
   if (role === 'buyer') {
-    if (j.status === 'Funded') return late ? ['agentsettle_reclaim_expired', 'agentsettle_open_dispute'] : ['wait for delivery', 'agentsettle_open_dispute'];
+    if (j.status === 'Funded') return late ? ['agentsettle_reclaim_expired'] : ['wait for delivery', 'agentsettle_open_dispute'];
     const stage = j.milestoneCount > 1 ? ` (releases milestone ${j.milestonesPaid + 1} of ${j.milestoneCount} only)` : '';
     const ends = j.reviewEndsAt;
     if (ends && now >= ends) {
@@ -355,13 +356,13 @@ function nextActions(j: Job, now: bigint): string[] {
     ];
   }
   if (j.status === 'Funded' && j.milestonesPaid > 0) {
-    return late ? ['agentsettle_refund_buyer', 'agentsettle_open_dispute'] : [`agentsettle_deliver (milestone ${j.milestonesPaid + 1} of ${j.milestoneCount})`, 'agentsettle_refund_buyer (returns only the unpaid milestones)', 'agentsettle_open_dispute'];
+    return late ? ['agentsettle_refund_buyer (the deadline passed without a delivery)'] : [`agentsettle_deliver (milestone ${j.milestonesPaid + 1} of ${j.milestoneCount})`, 'agentsettle_refund_buyer (returns only the unpaid milestones)'];
   }
   if (j.status === 'Funded') {
-    return late ? ['agentsettle_refund_buyer', 'agentsettle_open_dispute'] : [
+    return late ? ['agentsettle_refund_buyer (the deadline passed without a delivery)'] : [
       'check the arbiter field first: that address alone settles any dispute. If you do not accept it, decline with agentsettle_refund_buyer before doing any work',
       ...(isCustom(j.options) ? ['check special_terms too (any commission comes out of your payment); decline the same way if you do not accept them'] : []),
-      'agentsettle_deliver', 'agentsettle_refund_buyer', 'agentsettle_open_dispute',
+      'agentsettle_deliver', 'agentsettle_refund_buyer',
     ];
   }
   if (j.reviewEndsAt && now >= j.reviewEndsAt) return ['agentsettle_release_after_review (the buyer did not respond within the review period)', 'agentsettle_refund_buyer'];
@@ -573,12 +574,13 @@ server.registerTool('agentsettle_tx_status', {
 
 server.registerTool('agentsettle_open_dispute', {
   title: 'Open a dispute',
-  description: 'Freezes a funded or delivered job and hands it to the job\'s arbiter, who decides how what is still held is divided: anything from paying the provider in full to refunding the buyer in full (minus the arbiter\'s fee shown on the job). If the arbiter does not rule in time (30 days unless the job\'s special_terms say otherwise), either side can close it with the outcome fixed for the job (normally an even split). Use when the work does not meet the acceptance criteria (buyer) or the buyer will not approve compliant work (provider). Your reason is recorded off-chain for the arbiter.',
+  description: 'Freezes a funded or delivered job and hands it to the job\'s arbiter, who decides how what is still held is divided: anything from paying the provider in full to refunding the buyer in full (minus the arbiter\'s fee shown on the job). If the arbiter does not rule in time (30 days unless the job\'s special_terms say otherwise), either side can close it with the outcome fixed for the job (normally an even split). Use when the work does not meet the acceptance criteria (buyer) or the buyer will not approve compliant work (provider; only after delivering). Your reason is recorded off-chain for the arbiter.',
   inputSchema: { job_id: jobId, reason: z.string().min(10).max(2000).describe('Specific, factual reason for the arbiter') },
   annotations: WRITE,
 }, async ({ job_id, reason }) => exclusive(async () => {
   try {
     const j = await loadJob(job_id);
+    if (role === 'provider' && j.status === 'Funded') throw new AgentSettleError('NothingDelivered', `Nothing has been delivered on job ${job_id} yet`);
     writeFileSync(join(dataDir, 'notes', `dispute-${job_id}-${role}.json`), JSON.stringify({ job_id, by: me, role, reason, at: new Date().toISOString() }, null, 2));
     const r = await client.dispute(BigInt(job_id));
     // Share the reason with the arbiter (and the other side) through the relay; the dispute itself is already on-chain.

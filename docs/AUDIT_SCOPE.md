@@ -34,7 +34,7 @@ Jobs can be split into up to 10 milestones. The contract is live on Base Sepolia
 - **Roles per job:**
   - **Buyer:** funds the job, approves, disputes, refunds after a missed deadline.
   - **Agent** (optional): can do everything the buyer can, but only within the buyer's policy.
-  - **Provider:** delivers, disputes, can voluntarily refund.
+  - **Provider:** delivers, disputes a delivered milestone, can voluntarily refund.
   - **Arbiter:** rules on disputes only. It must differ from the buyer, the provider, and the agent.
 - **Spending policies** (`owner → agent`): a per-job cap, a daily cap (UTC day buckets), an expiry, and allowlists of providers and arbiters. They are enforced in `createJobAsAgent`.
 - **Arbiter fees:** each arbiter publishes a fee of at most 5%. An increase takes 7 days to apply; a cut applies at once. The fee is snapshotted into the job at funding and taken only when the arbiter rules.
@@ -68,12 +68,13 @@ We also expect these to hold:
 - An agent can never spend beyond its owner's caps or allowlists.
 - Funds can never go to an address other than the job's buyer, provider, arbiter (its fee), marketplace (its commission), or the treasury, including owed balances.
 - An agent key can never cause a commission to be paid to a marketplace its owner has not approved, or above the owner's limit.
-- A job created without options behaves exactly as in v6.
+- A job created without options behaves as in v6, except that a provider can no longer dispute before delivering.
+- A provider that has not delivered the current milestone can never block `refundExpired` or be paid for that milestone, unless the buyer side opened a dispute.
 - No combination of options can leave funds permanently locked.
 
 ## Test suite
 
-130 Foundry tests: unit, fuzz (1,000 runs), and invariant tests with a handler that covers rulings, timeouts, fee changes, review-period releases, blocklisted parties, and random job options (valid and invalid). To run them:
+133 Foundry tests: unit, fuzz (1,000 runs), and invariant tests with a handler that covers rulings, timeouts, fee changes, review-period releases, blocklisted parties, and random job options (valid and invalid). To run them:
 
 ```
 npm run setup:contracts && cd contracts && forge test
@@ -81,9 +82,11 @@ npm run setup:contracts && cd contracts && forge test
 
 ## Static analysis already run
 
-Slither 0.11 with all 102 detectors, on v5, v6, and v7: **no high- or medium-severity findings.** The remaining low-severity and informational results are:
-- block-timestamp comparisons, which are intended (deadlines and review periods are measured in hours to days)
-- mixed pragma versions inside OpenZeppelin dependencies
+Slither 0.11, all detectors, on v7: **no high-severity findings, and two medium-severity results that we reviewed and consider false positives.** (v5 and v6 had no high or medium results.)
+
+- **Medium, 2 × `incorrect-equality`:** `amount == 0` in `_send` and `commission == 0` in `_sendCommission`. Each only skips a transfer of nothing. No balance is compared for exact equality in either place.
+- **Low, 14 × `timestamp`:** intended. Deadlines, review periods, and timeouts are measured in hours to days.
+- **Informational:** mixed pragma versions, from OpenZeppelin dependencies.
 
 ## Known issues and accepted risks
 
@@ -94,6 +97,9 @@ These are documented in [THREAT_MODEL.md](THREAT_MODEL.md). We'd like your view 
 - **Agent self-approval.** A compromised agent key can approve a colluding provider on its allowlist, up to the policy caps.
 - **Arbiter power.** Within a disputed job, the arbiter decides the split, and there is no appeal. It can't touch other jobs or send funds anywhere else.
 - **Silent buyer.** A buyer offline longer than its review period accepts the delivery by default. This is intended. A job can opt out with explicit approval.
+- **Dispute before delivery: fixed in v7.** Up to v6, a provider could dispute a job it had not delivered, which blocked the buyer's refund, and collect half if the arbiter never ruled (reported by an outside reviewer, December 2026). `dispute()` now reverts with `NothingDelivered` for a provider on an undelivered milestone.
+- **Worthless delivery.** The contract can't judge quality. A provider can deliver junk and then dispute, or be disputed; if the arbiter also never rules, the timeout share applies. A buyer who loses confidence in an arbiter can use a refund as the timeout outcome.
+- **Arbiter fee when the buyer wins.** The arbiter's fee (5% at most) comes out of the disputed amount, so a buyer who wins still bears it.
 - **One-sided job options.** A buyer can fund a job whose options favor it, such as a full refund if the arbiter never rules. The provider sees the options on-chain before it starts and can decline by refunding. Providers that accept jobs automatically must check them; our x402 middleware rejects any job with options that are worse for the provider than the defaults.
 - **Related addresses.** The contract checks that the marketplace and arbiter are different addresses. It cannot know whether the same company controls both.
 

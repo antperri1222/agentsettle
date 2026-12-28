@@ -861,8 +861,8 @@ contract AgentEscrowTest is Test {
         escrow.deliver(id, keccak256("m0"));
         vm.prank(buyer);
         escrow.approve(id);
-        vm.prank(provider);
-        escrow.dispute(id); // buyer went quiet before milestone 2 was even delivered
+        vm.prank(buyer);
+        escrow.dispute(id); // before milestone 2 was delivered
         vm.prank(arbiter);
         escrow.resolve(id, 10_000);
         assertEq(token.balanceOf(provider), 4_975_000);
