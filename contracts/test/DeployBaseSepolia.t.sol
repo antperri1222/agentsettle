@@ -37,6 +37,10 @@ contract DeployBaseSepoliaTest is Test {
         vm.store(usdc, bytes32(uint256(4)), vm.load(address(t), bytes32(uint256(4))));
     }
 
+    function testDefaultFeeIsOnePercent() public view {
+        assertEq(script.DEFAULT_FEE_BPS(), 100);
+    }
+
     function testRefusesWrongChain() public {
         _etch("USDC", 6);
         vm.chainId(31337);

@@ -45,6 +45,6 @@ AI-to-API payment rails exist. Completing a purchased task, handling rejection, 
 - Determine whether users prefer per-job settlement or prepaid balance + batched settlements.
 
 ## Candidate business model
-- Charge 0.5% on successful conditional settlement, with the percentage and minimums subject to pilot economics.
+- Charge 1% on successful conditional settlement, with the percentage and minimums subject to pilot economics.
 - Higher-value enterprise tier for policy configuration, audit logs, integrations, and priority support.
 - Avoid fee assumptions for very low-value micropayments until all-in transaction costs are measured.

@@ -28,7 +28,7 @@ Jobs can be split into up to 10 milestones. The contract is live on Base Sepolia
 
 ## Design
 
-- **No owner, no admin, no upgrades.** USDC address, treasury, and protocol fee (0.5%, capped at 10%) are `immutable` and set at deployment. There is no pause or rescue function. A fix ships as a new contract.
+- **No owner, no admin, no upgrades.** USDC address, treasury, and protocol fee (1%, capped at 10%) are `immutable` and set at deployment. There is no pause or rescue function. A fix ships as a new contract.
 - **Roles per job:**
   - **Buyer:** funds the job, approves, disputes, refunds after a missed deadline.
   - **Agent** (optional): can do everything the buyer can, but only within the buyer's policy.
@@ -61,7 +61,7 @@ We also expect these to hold:
 
 ## Test suite
 
-105 Foundry tests: unit, fuzz (1,000 runs), and invariant tests with a handler that covers rulings, timeouts, fee changes, review-period releases, and blocklisted parties. To run them:
+106 Foundry tests: unit, fuzz (1,000 runs), and invariant tests with a handler that covers rulings, timeouts, fee changes, review-period releases, and blocklisted parties. To run them:
 
 ```
 npm run setup:contracts && cd contracts && forge test

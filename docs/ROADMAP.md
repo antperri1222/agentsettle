@@ -2,7 +2,7 @@
 
 ## Phase 0 — local concept demonstration (included)
 - [x] Browser dashboard with in-memory simulated escrow ledger.
-- [x] Mock task creation, SHA-256 evidence record, approval, dispute, refund and 0.5% fee display.
+- [x] Mock task creation, SHA-256 evidence record, approval, dispute, refund and 1% fee display.
 - [x] Demo spending caps, basic allowlist, per-request idempotency.
 - [x] Node built-in test suite.
 - [ ] A real cryptographic signature, blockchain deployment, persistent indexer or wallet policy **is not included**.

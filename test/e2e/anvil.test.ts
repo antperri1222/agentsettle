@@ -103,8 +103,8 @@ describe('Anvil end-to-end (real signatures)', () => {
     await clients.buyerAgent.approve(jobId);
     const afterB = await balances();
     assert.equal((await clients.owner.getJob(jobId)).status, 'Paid');
-    assert.equal(afterB.provider - before.provider, 4_975_000n);
-    assert.equal(afterB.treasury - before.treasury, 25_000n);
+    assert.equal(afterB.provider - before.provider, 4_950_000n);
+    assert.equal(afterB.treasury - before.treasury, 50_000n);
     assert.equal(afterB.agent, 0n, 'agent key never holds funds');
     assert.equal(afterB.total, before.total, 'conservation of balances');
   });
@@ -237,15 +237,15 @@ describe('Anvil end-to-end (real signatures)', () => {
     await clients.providerAgent.providerRefund(jobId);
     const after = await balances();
     assert.equal(after.owner - before.owner, parseUsdcUnits('2'), 'only the unreleased stage comes back');
-    assert.equal(after.provider - before.provider, parseUsdcUnits('0.995'));
+    assert.equal(after.provider - before.provider, parseUsdcUnits('0.99'));
 
     const idx = new EscrowIndexer(pub(), NETWORKS.anvil, d.escrow, BigInt(d.deployBlock));
     await idx.poll();
     const ij = idx.jobs().find((x) => x.id === String(jobId))!;
     assert.equal(ij.status, 'Refunded');
     assert.deepEqual(ij.milestones.map((m) => [m.amount, m.released]), [['1', true], ['2', false]]);
-    assert.equal(ij.payout, '0.995');
-    assert.equal(ij.fee, '0.005');
+    assert.equal(ij.payout, '0.99');
+    assert.equal(ij.fee, '0.01');
     assert.ok(ij.events.some((e) => e.type === 'MilestoneReleased' && e.detail.milestone === '1 of 2'));
     assert.deepEqual(await idx.reconcile(), []);
     const ms = await owner.getMilestones(jobId);

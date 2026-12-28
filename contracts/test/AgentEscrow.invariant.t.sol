@@ -257,7 +257,7 @@ contract AgentEscrowInvariantTest is Test {
     function setUp() public {
         vm.warp(1_750_000_000);
         token = new BlocklistUSDC();
-        escrow = new AgentEscrow(address(token), treasury, 50);
+        escrow = new AgentEscrow(address(token), treasury, 100);
         token.mint(buyer, START);
         vm.prank(buyer);
         token.approve(address(escrow), type(uint256).max);

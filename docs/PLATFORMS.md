@@ -86,7 +86,7 @@ Your dispute team can be the arbiter on your platform's jobs, using a dedicated 
 
 ## Fees
 
-AgentSettle takes **0.5% of what's paid to the provider**. Nothing is charged on refunds.
+AgentSettle takes **1% of what's paid to the provider**. Nothing is charged on refunds. (The contract live on Base Sepolia today, v5, was deployed at 0.5%; the next deployment uses 1%.)
 
 **Not built yet: a platform fee.** If you take a commission, today you'd charge it outside the contract. If you need your cut taken on-chain at release, that's exactly the feedback we're collecting before the audit. Tell us.
 

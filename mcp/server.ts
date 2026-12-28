@@ -567,7 +567,7 @@ server.registerTool('agentsettle_open_dispute', {
 if (role === 'provider') {
   server.registerTool('agentsettle_release_after_review', {
     title: 'Release payment after the buyer\'s review period',
-    description: 'For a DELIVERED job whose buyer neither approved nor disputed within the review period (shown as review_ends_at on the job): releases the delivered milestone to you, minus the 0.5% protocol fee. For milestone jobs it releases only the current milestone. Fails before the review period ends.',
+    description: 'For a DELIVERED job whose buyer neither approved nor disputed within the review period (shown as review_ends_at on the job): releases the delivered milestone to you, minus the protocol fee. For milestone jobs it releases only the current milestone. Fails before the review period ends.',
     inputSchema: { job_id: jobId },
     annotations: MOVES_FUNDS,
   }, async ({ job_id }) => exclusive(async () => {

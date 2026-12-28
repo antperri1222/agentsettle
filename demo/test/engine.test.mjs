@@ -22,8 +22,8 @@ test('happy path creates, delivers and releases payment exactly once', () => {
   assert.throws(() => engine.deliver(job.id, { actorId: 'research-agent', resultSummary: 'Trying again...' }));
   const paid = engine.approve(job.id, { actorId: 'buyer-agent' });
   assert.equal(paid.status, 'PAID');
-  assert.equal(formatUsdc(paid.fee), '0.025');
-  assert.equal(formatUsdc(paid.payout), '4.975');
+  assert.equal(formatUsdc(paid.fee), '0.05');
+  assert.equal(formatUsdc(paid.payout), '4.95');
   assert.throws(() => engine.approve(job.id, { actorId: 'buyer-agent' }));
 });
 

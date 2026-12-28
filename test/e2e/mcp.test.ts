@@ -155,15 +155,15 @@ test('full agent-to-agent job through MCP: create → find → deliver → verif
 
   const paid = await call(buyer, 'agentsettle_approve_payment', { job_id: id, confirm_amount_usdc: '1.5' });
   assert.equal(paid.isError, false, JSON.stringify(paid.data));
-  assert.equal(paid.data.provider_received_usdc, '1.4925');
-  assert.equal(paid.data.protocol_fee_usdc, '0.0075');
+  assert.equal(paid.data.provider_received_usdc, '1.485');
+  assert.equal(paid.data.protocol_fee_usdc, '0.015');
 
   const again = await call(buyer, 'agentsettle_approve_payment', { job_id: id, confirm_amount_usdc: '1.5' });
   assert.equal(again.data.error, 'InvalidState');
   const final = await call(provider, 'agentsettle_get_job', { job_id: id });
   assert.equal(final.data.status, 'Paid');
   const pw = await call(provider, 'agentsettle_whoami', {});
-  assert.ok(Number(pw.data.wallet_usdc_balance) >= 1.4925, `provider sees its payout: ${pw.data.wallet_usdc_balance}`);
+  assert.ok(Number(pw.data.wallet_usdc_balance) >= 1.485, `provider sees its payout: ${pw.data.wallet_usdc_balance}`);
   assert.match(pw.data.settlement_token_check, /local test token|verified at startup/);
 });
 
@@ -442,8 +442,8 @@ test('v4: a dispute the arbiter never rules on can be closed as an even split af
   assert.equal(closed.isError, false, JSON.stringify(closed.data));
   assert.equal(closed.data.status, 'Split');
   assert.equal(closed.data.buyer_refunded_usdc, '0.2');
-  assert.equal(closed.data.provider_received_usdc, '0.199');
-  assert.equal(closed.data.protocol_fee_usdc, '0.001');
+  assert.equal(closed.data.provider_received_usdc, '0.198');
+  assert.equal(closed.data.protocol_fee_usdc, '0.002');
   const after = await call(buyer, 'agentsettle_get_job', { job_id: id });
   assert.equal(after.data.status, 'Split');
   assert.deepEqual(after.data.next_actions, ['none: settled']);
@@ -454,7 +454,7 @@ test('v4: a dispute the arbiter never rules on can be closed as an even split af
   assert.equal(ij.status, 'Split');
   assert.deepEqual(ij.ruling, { providerShareBps: 5000, timedOut: true });
   assert.equal(ij.refunded, '0.2');
-  assert.equal(ij.payout, '0.199');
+  assert.equal(ij.payout, '0.198');
   assert.equal(ij.remaining, '0');
   assert.deepEqual(await idx.reconcile(), [], 'event-derived status matches contract storage, Split included');
 });
@@ -492,8 +492,8 @@ test('v5: the buyer goes silent after delivery; once the review period ends the 
   const released = await call(provider, 'agentsettle_release_after_review', { job_id: id });
   assert.equal(released.isError, false, JSON.stringify(released.data));
   assert.equal(released.data.status, 'Paid');
-  assert.equal(released.data.released_usdc, '0.2985');
-  assert.equal(await owner.tokenBalance(d.roles.providerAgent) - before, 298_500n);
+  assert.equal(released.data.released_usdc, '0.297');
+  assert.equal(await owner.tokenBalance(d.roles.providerAgent) - before, 297_000n);
 
   const idx = new EscrowIndexer(pub, NETWORKS.anvil, d.escrow, BigInt(d.deployBlock));
   await idx.poll();

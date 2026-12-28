@@ -25,7 +25,7 @@ function requireAgentId(id) {
 
 // Educational in-memory simulator. NO private keys, real USDC, or blockchain transactions.
 export class DemoEngine {
-  constructor({ now = () => Date.now(), feeBps = 50 } = {}) {
+  constructor({ now = () => Date.now(), feeBps = 100 } = {}) {
     this.now = now;
     this.feeBps = feeBps;
     this.agents = new Map([

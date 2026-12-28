@@ -86,7 +86,7 @@ export async function deployLocal(rpcUrl: string, opts: { feeBps?: number; mintT
   const pub = localPublicClient(rpcUrl);
   const deployer = await devWallet('deployer', rpcUrl);
   const roles = Object.fromEntries(Object.keys(LOCAL_ROLES).map((r) => [r, devAccount(r as LocalRole).address])) as Record<LocalRole, Address>;
-  const feeBps = opts.feeBps ?? 50;
+  const feeBps = opts.feeBps ?? 100;
 
   const tokenHash = await deployer.deployContract({ abi: mockUsdcAbi, bytecode: mockUsdcBytecode });
   const tokenR = await pub.waitForTransactionReceipt({ hash: tokenHash });

@@ -172,7 +172,7 @@ test('v4: the arbiter publishes a fee, rules a 70/30 split with a preview, and e
   const before = { p: await arb.tokenBalance(d.roles.providerAgent), b: await arb.tokenBalance(d.roles.owner), a: await arb.tokenBalance(d.roles.arbiter) };
   const preview = await arbiterCli(['resolve', String(id), '70%']);
   assert.match(preview.out, /70% of the 1 USDC still held goes to the provider/);
-  assert.match(preview.out, /receives 0\.68257 USDC \(after the 0\.00343 USDC protocol fee\)/);
+  assert.match(preview.out, /receives 0\.67914 USDC \(after the 0\.00686 USDC protocol fee\)/);
   assert.match(preview.out, /gets back 0\.294 USDC/);
   assert.match(preview.out, /your arbiter fee: 0\.02 USDC \(2%\)/);
   assert.match(preview.out, /Type "70% \d+" to confirm/);
@@ -184,7 +184,7 @@ test('v4: the arbiter publishes a fee, rules a 70/30 split with a preview, and e
   assert.match(done.out, /split 70% provider \/ 30% buyer/);
   const j = await arb.getJob(id);
   assert.equal(j.status, 'Split');
-  assert.equal(await arb.tokenBalance(d.roles.providerAgent) - before.p, 682_570n);
+  assert.equal(await arb.tokenBalance(d.roles.providerAgent) - before.p, 679_140n);
   assert.equal(await arb.tokenBalance(d.roles.owner) - before.b, 294_000n);
   assert.equal(await arb.tokenBalance(d.roles.arbiter) - before.a, 20_000n);
 

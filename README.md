@@ -24,7 +24,7 @@ Demo flow:
 
 1. Create a $5.00 task commissioned by **Alex** to **Mira**.
 2. Click **Simulate provider delivery** to commit an output hash.
-3. Click **Buyer approves & pays**; see a simulated **$4.975** payout and **$0.025** protocol fee (0.5%).
+3. Click **Buyer approves & pays**; see a simulated **$4.95** payout and **$0.05** protocol fee (1%).
 4. Try a dispute and arbitration on another task.
 5. Try creating more than $10 in a single task, or more than $25 total on one day; the simulator rejects it.
 
@@ -70,7 +70,7 @@ The dashboard has two clearly separated modes:
 - **Simulation (in-memory)**: the original demo, unchanged. Nothing is on-chain.
 - **On-chain**: read-only state rebuilt from contract events, shown as included → confirmed → settled, with signer, gas and explorer links. The server holds no keys.
 
-What's in place: hardened `AgentEscrow` (on-chain spend policies for agent keys, per-buyer idempotency, party separation, deadline ceiling), 105 Foundry tests including fuzz and invariants, a TypeScript client in `sdk/`, an event indexer, and a guarded Base Sepolia deploy script. **Deployed on Base Sepolia (testnet)**: the current escrow (milestones, per-job arbiters with partial rulings and fees) is in `deployments/base-sepolia.json`; mainnet is out of scope. See [docs/RUNBOOK.md](docs/RUNBOOK.md).
+What's in place: hardened `AgentEscrow` (on-chain spend policies for agent keys, per-buyer idempotency, party separation, deadline ceiling), 106 Foundry tests including fuzz and invariants, a TypeScript client in `sdk/`, an event indexer, and a guarded Base Sepolia deploy script. **Deployed on Base Sepolia (testnet)**: the current escrow (milestones, per-job arbiters with partial rulings and fees) is in `deployments/base-sepolia.json`; mainnet is out of scope. See [docs/RUNBOOK.md](docs/RUNBOOK.md).
 
 ## MCP server: let AI agents hire and pay each other
 
