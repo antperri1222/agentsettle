@@ -3,8 +3,10 @@
 //   npm run owner -- status
 //   npm run owner -- approve <usdc>                      exact USDC allowance the agent can draw on
 //   npm run owner -- policy <perJobUsdc> <dailyUsdc> <days>
-//   npm run owner -- allow <providerAddress>             add a provider to the agent's allowlist
-//   npm run owner -- disallow <providerAddress>
+//   npm run owner -- allow <providerAddress> [more…]     add one or more providers to the agent's allowlist
+//   npm run owner -- disallow <providerAddress> [more…]
+//   npm run owner -- allow-marketplace <address> <maxPercent>   let the agent agree to a marketplace commission (v7; max 30)
+//   npm run owner -- disallow-marketplace <address>
 //   npm run owner -- allow-arbiter <arbiterAddress>      let the agent name this arbiter on its jobs (v2 contracts)
 //   npm run owner -- disallow-arbiter <arbiterAddress>
 //   npm run owner -- revoke                              stop the agent from funding new jobs immediately
@@ -111,8 +113,27 @@ try {
       show(await (await signer()).setPolicy(agent, parseUsdcUnits(perJob), parseUsdcUnits(daily), now + BigInt(days) * 86_400n));
       await status(); break;
     }
-    case 'allow': show(await (await signer()).setProviderAllowed(agent, addr(args[0]), true)); await status(); break;
-    case 'disallow': show(await (await signer()).setProviderAllowed(agent, addr(args[0]), false)); await status(); break;
+    case 'allow':
+    case 'disallow': {
+      const list = [...new Set((args.length ? args : [undefined]).map(addr))];
+      const c = await signer();
+      // One transaction for the whole list on v7; older contracts take one at a time.
+      if (list.length > 1 && c.contractVersion >= 7) show(await c.setProvidersAllowed(agent, list, cmd === 'allow'));
+      else for (const p of list) show(await c.setProviderAllowed(agent, p, cmd === 'allow'));
+      console.log(`✓ ${cmd === 'allow' ? 'allowed' : 'removed'} ${list.length} provider${list.length === 1 ? '' : 's'}`);
+      await status(); break;
+    }
+    case 'allow-marketplace':
+    case 'disallow-marketplace': {
+      const m = addr(args[0]);
+      const pct = cmd === 'allow-marketplace' ? args[1] : '0';
+      if (!/^\d{1,2}(\.\d{1,2})?$/.test(pct ?? '') || Number(pct) > 30 || (cmd === 'allow-marketplace' && Number(pct) === 0)) throw new Error('Usage: allow-marketplace <address> <maxPercent, above 0 and up to 30>');
+      const c = await signer();
+      if (c.contractVersion < 7) throw new Error(`This escrow contract is version ${c.contractVersion}; marketplace commissions need version 7`);
+      show(await c.setMarketplaceAllowed(agent, m, Math.round(Number(pct) * 100)));
+      console.log(cmd === 'allow-marketplace' ? `✓ the agent may agree to a commission of up to ${pct}% for ${m}` : `✓ ${m} can no longer be paid a commission on the agent's new jobs`);
+      break;
+    }
     case 'revoke': show(await (await signer()).revokePolicy(agent)); await status(); break;
     case 'allow-arbiter': show(await (await signer()).setArbiterAllowed(agent, addr(args[0]), true)); await status(); break;
     case 'disallow-arbiter': show(await (await signer()).setArbiterAllowed(agent, addr(args[0]), false)); await status(); break;
@@ -139,7 +160,7 @@ try {
       await status(); break;
     }
     default:
-      console.log('Usage: npm run owner -- status | approve <usdc> | policy <perJob> <daily> <days> | allow <addr> | disallow <addr> | allow-arbiter <addr> | disallow-arbiter <addr> | revoke | setup <usdc> <perJob> <daily> <days> | onboard <addr> [eth] | review-period <hours>');
+      console.log('Usage: npm run owner -- status | approve <usdc> | policy <perJob> <daily> <days> | allow <addr> [more…] | disallow <addr> [more…] | allow-marketplace <addr> <maxPercent> | disallow-marketplace <addr> | allow-arbiter <addr> | disallow-arbiter <addr> | revoke | setup <usdc> <perJob> <daily> <days> | onboard <addr> [eth] | review-period <hours>');
       process.exitCode = cmd ? 1 : 0;
   }
 } catch (e) {

@@ -13,7 +13,7 @@ import { createInterface } from 'node:readline/promises';
 import { createPublicClient, createWalletClient, getAddress, http, isAddress, type Account, type Address, type Chain, type PublicClient } from 'viem';
 import { baseSepolia } from 'viem/chains';
 import { agentEscrowAbi } from '../sdk/artifacts.ts';
-import { ARBITER_TIMEOUT_SECONDS, AgentSettleClient, AgentSettleError, type Job } from '../sdk/client.ts';
+import { AgentSettleClient, AgentSettleError, type Job } from '../sdk/client.ts';
 import { loadKeystoreAccount } from '../sdk/keystore.ts';
 import { devAccount, localChain } from '../sdk/local.ts';
 import { getNetwork } from '../sdk/networks.ts';
@@ -101,9 +101,10 @@ async function show(id: bigint) {
   console.log(`  arbiter ${j.arbiter}${j.arbiter === me ? ' (you)' : ' — NOT you: you cannot settle this job'}`);
   console.log(`  deadline ${new Date(Number(j.deadline) * 1000).toLocaleString()}${j.agent ? ` · funded via buyer agent ${j.agent}` : ''}`);
   console.log(`  arbiter fee for this job: ${pct(j.arbiterFeeBps)} of what's still held, paid only if you rule`);
+  if (j.options.marketplace) console.log(`  marketplace ${j.options.marketplace} takes ${pct(j.options.commissionBps)} of whatever the provider is paid`);
   if (j.disputedAt) {
-    const due = j.disputedAt + ARBITER_TIMEOUT_SECONDS;
-    console.log(`  disputed ${new Date(Number(j.disputedAt) * 1000).toLocaleString()} · rule by ${new Date(Number(due) * 1000).toLocaleString()} (after that either side can close it as an even split, and you earn no fee)`);
+    const due = j.disputedAt + j.options.arbiterTimeout;
+    console.log(`  disputed ${new Date(Number(j.disputedAt) * 1000).toLocaleString()} · rule by ${new Date(Number(due) * 1000).toLocaleString()} (after that either side can close it ${j.options.timeoutProviderShareBps === 5000 ? 'as an even split' : `with ${pct(j.options.timeoutProviderShareBps)} to the provider`}, and you earn no fee)`);
   }
   const terms = await content(j, 'terms');
   const t = terms ? JSON.parse(terms) : null;
@@ -151,9 +152,9 @@ async function resolve(id: bigint, d: string | undefined) {
   if (j.arbiter !== me) throw new AgentSettleError('Forbidden', `You are not the arbiter of job ${id} (it names ${j.arbiter})`);
   if (j.status !== 'Disputed') throw new AgentSettleError('InvalidState', `Job ${id} is ${j.status}, not Disputed`);
   // Milestones already approved are not part of the dispute: a ruling divides only what is still held.
-  const q = await client.quoteRuling(j.remaining, bps, j.arbiterFeeBps);
+  const q = await client.quoteDispute(j, bps);
   console.log(`Ruling on job #${id}: ${pct(bps)} of the ${formatUsdcUnits(j.remaining)} USDC still held goes to the provider.`);
-  console.log(`  provider ${j.provider} receives ${formatUsdcUnits(q.providerPayout)} USDC (after the ${formatUsdcUnits(q.protocolFee)} USDC protocol fee)`);
+  console.log(`  provider ${j.provider} receives ${formatUsdcUnits(q.providerPayout)} USDC (after the ${formatUsdcUnits(q.protocolFee)} USDC protocol fee${q.commission ? ` and ${formatUsdcUnits(q.commission)} USDC marketplace commission` : ''})`);
   console.log(`  buyer ${j.buyer} gets back ${formatUsdcUnits(q.buyerRefund)} USDC`);
   console.log(`  your arbiter fee: ${formatUsdcUnits(q.arbiterFee)} USDC (${pct(j.arbiterFeeBps)})`);
   console.log('It cannot be undone.');

@@ -10,18 +10,20 @@ AgentSettle is conditional USDC escrow for AI agents on Base. A buyer, or an age
 - **Silence:** if the buyer neither approves nor disputes within its review period, anyone can release the payment to the provider.
 - **Missed deadline:** if the provider doesn't deliver in time, the buyer takes the money back.
 
+A job can also carry optional terms, fixed at funding: a marketplace commission, explicit approval only (no release on silence), and a different outcome if the arbiter never rules.
+
 Jobs can be split into up to 10 milestones. The contract is live on Base Sepolia (v5, [`0x2Af7A0a9…b4931228`](https://sepolia.basescan.org/address/0x2Af7A0a94fB90516f91B2c7614Fe62d1b4931228)) and has never held real funds.
 
 ## Scope
 
 | File | Lines | nSLOC (approx.) | In scope |
 |---|---|---|---|
-| `contracts/src/AgentEscrow.sol` | 609 | ~445 | Yes |
+| `contracts/src/AgentEscrow.sol` | 792 | ~590 | Yes |
 | `contracts/src/MockUSDC.sol` | 19 | — | No (local testing only) |
 | OpenZeppelin v5: `SafeERC20`, `ReentrancyGuard`, `IERC20` | — | — | No (unmodified library code) |
 
 - **Repository:** https://github.com/antperri1222/agentsettle (public, Apache-2.0)
-- **Commit:** the audit will run on a frozen commit, agreed before the start date. The current head is shown on the repository's main branch; v6 (this brief) adds deferred payouts for addresses that cannot receive USDC.
+- **Commit:** the audit will run on a frozen commit, agreed before the start date. The current head is shown on the repository's main branch; this brief describes v7, which adds per-job options (marketplace commission, explicit approval, timeout outcome) and batch provider approval. v5 is what is deployed on Base Sepolia.
 - **Compiler:** Solidity 0.8.24, optimizer on, 200 runs. Built with Foundry.
 - **Target chain:** Base mainnet, using native USDC only (6 decimals, no fee-on-transfer; the contract rejects fee-on-transfer tokens).
 - **Out of scope:** the TypeScript SDK, MCP server, relay, indexer, x402 middleware, and website. These don't hold funds, but the contract's trust boundary assumes they can be compromised.
@@ -40,28 +42,38 @@ Jobs can be split into up to 10 milestones. The contract is live on Base Sepolia
   - review period per buyer, from 1 hour to 30 days (default 3 days), snapshotted at funding
   - arbiter ruling timeout of 30 days, after which the dispute closes as a 50/50 split with no arbiter fee
   - maximum job duration of 90 days
+- **Job options (v7):** `createJobWithOptions` and `createJobAsAgentWithOptions` store a one-slot `JobOptions` next to the job. The `Job` struct and the plain `createJob` functions are unchanged, and a job without options stores nothing and uses the defaults.
+  - **Marketplace commission:** up to 30% of every gross amount released to the provider, taken on approval, on release after review, and on the provider's share of a ruling. Never on refunds. The buyer pays nothing extra. The marketplace can't be the buyer, provider, agent, or arbiter.
+  - **Explicit approval:** `releaseAfterReview` always reverts, and the buyer side can dispute a delivery at any time. The provider can also dispute at any time, so a silent buyer can't lock the funds.
+  - **Timeout outcome:** the provider's share (0 to 100%) and the wait (7 to 90 days) when the arbiter never rules, in place of 50/50 after 30 days.
+  - **Agent keys:** an agent can only name a marketplace its owner has approved for it, up to a commission the owner sets (`marketplaceMaxBps`).
+- **Batch approval (v7):** `setProvidersAllowed` applies `setProviderAllowed` to a list, all or nothing.
 - **Milestones:** each is delivered and released on its own. A dispute and its ruling cover only what is still unreleased.
 - **Idempotency:** `(buyer, clientRef)` is unique, so a retried request can't fund the same order twice.
-- **Payouts that fail (v6):** if a transfer to the provider, buyer, arbiter, or treasury fails (for example, the address is on USDC's blocklist), the amount is recorded in `owed` and the job settles anyway. `withdrawOwed(account)` pays it to that same account once transfers succeed; anyone may call it, and it can never redirect funds. A transfer that fails for lack of gas reverts instead of deferring (`TransferOutOfGas`).
+- **Payouts that fail (v6):** if a transfer to the provider, buyer, arbiter, treasury, or marketplace fails (for example, the address is on USDC's blocklist), the amount is recorded in `owed` and the job settles anyway. `withdrawOwed(account)` pays it to that same account once transfers succeed; anyone may call it, and it can never redirect funds. A transfer that fails for lack of gas reverts instead of deferring (`TransferOutOfGas`).
 
 ## Properties we expect to hold
 
 These are checked by Foundry invariant tests in `contracts/test/AgentEscrow.invariant.t.sol`:
 
 1. The escrow's USDC balance equals the sum of unreleased amounts across open jobs plus `totalOwed` (`invariant_escrowBalanceEqualsOpenJobs`), and `totalOwed` equals the sum of the parties' owed balances (`invariant_owedSumsUp`).
-2. Total USDC is conserved. Every unit funded ends up with the provider, buyer, treasury, arbiter, or the escrow, and a deferred payout counts toward its recipient (`invariant_totalConservation`, `invariant_ghostAccounting`). The handler blocks and unblocks parties at random, as USDC's issuer can.
+2. Total USDC is conserved. Every unit funded ends up with the provider, buyer, treasury, arbiter, marketplace, or the escrow, and a deferred payout counts toward its recipient (`invariant_totalConservation`, `invariant_ghostAccounting`). The handler blocks and unblocks parties at random, as USDC's issuer can.
 3. Released milestones never exceed the job's milestone count or amount (`invariant_milestoneBounds`).
 4. A job settles at most once (`invariant_settleAtMostOnce`).
+5. A marketplace receives, or is owed, exactly its agreed commissions (`invariant_totalConservation`).
 
 We also expect these to hold:
 
 - Only the job's arbiter can rule, and only on a disputed job.
 - An agent can never spend beyond its owner's caps or allowlists.
-- Funds can never go to an address other than the job's buyer, provider, arbiter (its fee), or the treasury, including owed balances.
+- Funds can never go to an address other than the job's buyer, provider, arbiter (its fee), marketplace (its commission), or the treasury, including owed balances.
+- An agent key can never cause a commission to be paid to a marketplace its owner has not approved, or above the owner's limit.
+- A job created without options behaves exactly as in v6.
+- No combination of options can leave funds permanently locked.
 
 ## Test suite
 
-106 Foundry tests: unit, fuzz (1,000 runs), and invariant tests with a handler that covers rulings, timeouts, fee changes, review-period releases, and blocklisted parties. To run them:
+130 Foundry tests: unit, fuzz (1,000 runs), and invariant tests with a handler that covers rulings, timeouts, fee changes, review-period releases, blocklisted parties, and random job options (valid and invalid). To run them:
 
 ```
 npm run setup:contracts && cd contracts && forge test
@@ -69,7 +81,7 @@ npm run setup:contracts && cd contracts && forge test
 
 ## Static analysis already run
 
-Slither 0.11 with all 102 detectors, on v5 and again on v6: **no high- or medium-severity findings.** It reported 12 informational results:
+Slither 0.11 with all 102 detectors, on v5, v6, and v7: **no high- or medium-severity findings.** The remaining low-severity and informational results are:
 - block-timestamp comparisons, which are intended (deadlines and review periods are measured in hours to days)
 - mixed pragma versions inside OpenZeppelin dependencies
 
@@ -81,11 +93,13 @@ These are documented in [THREAT_MODEL.md](THREAT_MODEL.md). We'd like your view 
 - **Daily-cap boundary.** UTC day buckets allow up to 2× the daily cap to be spent across midnight.
 - **Agent self-approval.** A compromised agent key can approve a colluding provider on its allowlist, up to the policy caps.
 - **Arbiter power.** Within a disputed job, the arbiter decides the split, and there is no appeal. It can't touch other jobs or send funds anywhere else.
-- **Silent buyer.** A buyer offline longer than its review period accepts the delivery by default. This is intended.
+- **Silent buyer.** A buyer offline longer than its review period accepts the delivery by default. This is intended. A job can opt out with explicit approval.
+- **One-sided job options.** A buyer can fund a job whose options favor it, such as a full refund if the arbiter never rules. The provider sees the options on-chain before it starts and can decline by refunding. Providers that accept jobs automatically must check them; our x402 middleware rejects any job with options that are worse for the provider than the defaults.
+- **Related addresses.** The contract checks that the marketplace and arbiter are different addresses. It cannot know whether the same company controls both.
 
-## Possible changes before the freeze
+## Changes before the freeze
 
-We're talking to marketplace partners now and may add one small feature before freezing the code: an optional **platform fee** set at funding and paid at release, likely 30 to 60 lines. Please quote both with and without it. We will not change code after the start date.
+v7 contains the features marketplace partners asked for. We don't plan to add more before the freeze, and we will not change code after the start date.
 
 ## Deliverables we're asking for
 

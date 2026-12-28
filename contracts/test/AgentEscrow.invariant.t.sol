@@ -29,6 +29,11 @@ contract EscrowHandler is Test {
     uint256 public refundCount;
     uint256 public deferrals; // v6 coverage counters
     uint256 public withdrawals;
+    uint256 public ghostCommission; // v7 coverage counters
+    uint256 public commissionJobs;
+    uint256 public customTimeouts;
+    uint256 public blockedAutoReleases;
+    address public market = makeAddr("market");
     mapping(uint256 => uint8) public settledCount; // id => number of terminal transitions observed
 
     constructor(AgentEscrow e, BlocklistUSDC t, address b, address p, address a, address tr) {
@@ -61,7 +66,7 @@ contract EscrowHandler is Test {
         return n - (seed % window);
     }
 
-    function create(uint256 amount, uint32 duration, uint8 parts) external {
+    function create(uint256 amount, uint32 duration, uint8 parts, uint256 optSeed) external {
         amount = bound(amount, 3, 20_000_000);
         if (token.balanceOf(buyer) < amount) return;
         duration = uint32(bound(duration, 1, 30 days));
@@ -74,26 +79,47 @@ contract EscrowHandler is Test {
             left -= ms[i];
         }
         ms[n - 1] = left;
+        if (optSeed % 3 != 0) return _createWithOptions(ms, amount, uint64(block.timestamp + duration), optSeed / 3);
         vm.prank(buyer);
         try escrow.createJob(provider, arbiter, ms, uint64(block.timestamp + duration), keccak256("t"), bytes32(++refNonce)) {
             ghostFunded += amount;
         } catch {} // fails while the buyer is blocklisted
     }
 
+    /// v7: random options, sometimes invalid (which must revert and take nothing).
+    function _createWithOptions(uint256[] memory ms, uint256 amount, uint64 deadline, uint256 seed) internal {
+        AgentEscrow.JobOptions memory o;
+        if (seed % 4 != 0) {
+            o.marketplace = market;
+            o.commissionBps = uint16(bound(seed >> 8, 1, 3100));
+        }
+        o.requireApproval = (seed >> 24) % 3 == 0;
+        o.arbiterTimeout = uint32(bound(seed >> 32, 6 days, 40 days));
+        uint256 k = (seed >> 64) % 4;
+        o.timeoutProviderShareBps = k == 0 ? 0 : k == 1 ? 10_000 : uint16(bound(seed >> 72, 0, 10_000));
+        vm.prank(buyer);
+        try escrow.createJobWithOptions(provider, arbiter, ms, deadline, keccak256("t"), bytes32(++refNonce), o) {
+            ghostFunded += amount;
+            if (o.commissionBps > 0) commissionJobs++;
+            assertLe(o.commissionBps, 3000);
+            assertGe(o.arbiterTimeout, 7 days);
+        } catch {}
+    }
+
     /// v6: the token issuer blocks or unblocks a party (blocks are rarer than unblocks, so jobs keep settling).
     function setBlocked(uint8 whoSeed, uint8 onSeed) external {
-        uint256 r = whoSeed % 4;
-        address who = r == 0 ? buyer : r == 1 ? provider : r == 2 ? arbiter : treasury;
+        uint256 r = whoSeed % 5;
+        address who = r == 0 ? buyer : r == 1 ? provider : r == 2 ? arbiter : r == 3 ? treasury : market;
         token.setBlocked(who, onSeed % 3 == 0);
     }
 
     /// v6: anyone pays out a party's owed balance (fails while that party is still blocked).
     function withdrawOwed(uint8 whoSeed, uint256 callerSeed) external {
-        address[4] memory parties = [buyer, provider, arbiter, treasury];
-        address who = parties[whoSeed % 4];
+        address[5] memory parties = [buyer, provider, arbiter, treasury, market];
+        address who = parties[whoSeed % 5];
         // Prefer a party that is actually owed something, and usually let the issuer unblock it first.
-        for (uint256 i; i < 4; ++i) {
-            address p = parties[(whoSeed + i) % 4];
+        for (uint256 i; i < 5; ++i) {
+            address p = parties[(uint256(whoSeed) + i) % 5];
             if (escrow.owed(p) > 0) {
                 who = p;
                 if (callerSeed % 3 != 0) token.setBlocked(p, false);
@@ -167,6 +193,26 @@ contract EscrowHandler is Test {
         vm.warp(block.timestamp + bound(secs, 1, 3 days));
     }
 
+    /// Works out a ruling independently of the contract's own quote functions, so the two are checked against each other.
+    function _recordRuling(uint256 id, AgentEscrow.Job memory before, uint256 amount, bool timedOut) internal {
+        AgentEscrow.JobOptions memory o = escrow.getJobOptions(id);
+        uint256 a = timedOut ? 0 : (amount * before.arbiterFeeBps) / 10_000;
+        uint256 gross = ((amount - a) * (timedOut ? o.timeoutProviderShareBps : nextShare)) / 10_000;
+        uint256 fee = (gross * escrow.feeBps()) / 10_000;
+        uint256 c = (gross * o.commissionBps) / 10_000;
+        ghostPaidOut += gross - fee - c;
+        ghostFees += fee;
+        ghostCommission += c;
+        ghostRefunded += amount - a - gross;
+        ghostArbiterFees += a;
+        if (a > 0) feeRulings++;
+        if (timedOut) {
+            timedOutCloses++;
+            assertGe(block.timestamp, uint256(before.disputedAt) + o.arbiterTimeout);
+            if (o.timeoutProviderShareBps != 5000) customTimeouts++;
+        }
+    }
+
     function _settle(uint256 seed, uint256 whoSeed, uint8 kind, bool pay) internal {
         uint256 id = seed % 2 == 0 ? _pickOpen(seed / 2) : _pick(seed / 2);
         if (id == 0) return;
@@ -196,8 +242,11 @@ contract EscrowHandler is Test {
                 pay = true;
                 // Only possible once the buyer's review period for this delivery has ended.
                 assertGe(block.timestamp, uint256(before.deliveredAt) + before.reviewPeriod);
+                assertFalse(escrow.getJobOptions(id).requireApproval, "silence never releases these");
                 reviewReleases++;
-            } catch {}
+            } catch (bytes memory err) {
+                if (bytes4(err) == AgentEscrow.ApprovalRequired.selector) blockedAutoReleases++;
+            }
         } else if (kind == 4) {
             try escrow.resolveTimedOut(id) {
                 ok = true;
@@ -220,20 +269,13 @@ contract EscrowHandler is Test {
             settledCount[id]++;
         }
         if (kind == 1 || kind == 4) {
-            (uint256 p, uint256 f, uint256 r, uint256 a) = kind == 1
-                ? escrow.quoteRuling(amount, nextShare, before.arbiterFeeBps)
-                : escrow.quoteRuling(amount, 5000, 0);
-            ghostPaidOut += p;
-            ghostFees += f;
-            ghostRefunded += r;
-            ghostArbiterFees += a;
             if (after_ == AgentEscrow.Status.Split && kind == 1) splitRulings++;
-            if (kind == 4) timedOutCloses++;
-            if (a > 0) feeRulings++;
+            _recordRuling(id, before, amount, kind == 4);
             return;
         }
         if (pay) {
-            (uint256 payout, uint256 fee) = escrow.quote(amount);
+            (uint256 payout, uint256 fee, uint256 c) = escrow.quoteJobRelease(id, amount);
+            ghostCommission += c;
             ghostPaidOut += payout;
             ghostFees += fee;
             payCount++;
@@ -283,18 +325,21 @@ contract AgentEscrowInvariantTest is Test {
         assertEq(token.balanceOf(address(escrow)), open + escrow.totalOwed());
     }
 
-    /// v6: totalOwed is exactly the sum of the parties' owed balances (only these four can ever be owed).
+    /// v6: totalOwed is exactly the sum of the parties' owed balances (only these five can ever be owed).
     function invariant_owedSumsUp() public view {
         assertEq(
             escrow.totalOwed(),
             escrow.owed(buyer) + escrow.owed(provider) + escrow.owed(arbiter) + escrow.owed(treasury)
+                + escrow.owed(handler.market())
         );
     }
 
     /// No value is created or destroyed across all participants.
     function invariant_totalConservation() public view {
         uint256 sum = token.balanceOf(buyer) + token.balanceOf(provider) + token.balanceOf(treasury)
-            + token.balanceOf(arbiter) + token.balanceOf(address(escrow));
+            + token.balanceOf(arbiter) + token.balanceOf(handler.market()) + token.balanceOf(address(escrow));
+        // v7: the marketplace has received (or is owed) exactly its commissions.
+        assertEq(token.balanceOf(handler.market()) + escrow.owed(handler.market()), handler.ghostCommission());
         assertEq(sum, START);
         assertEq(token.balanceOf(arbiter) + escrow.owed(arbiter), handler.ghostArbiterFees());
     }
@@ -307,7 +352,7 @@ contract AgentEscrowInvariantTest is Test {
         assertEq(
             token.balanceOf(address(escrow)),
             handler.ghostFunded() - handler.ghostPaidOut() - handler.ghostFees() - handler.ghostRefunded()
-                - handler.ghostArbiterFees() + escrow.totalOwed()
+                - handler.ghostArbiterFees() - handler.ghostCommission() + escrow.totalOwed()
         );
     }
 
@@ -332,6 +377,7 @@ contract AgentEscrowInvariantTest is Test {
         totSplit += handler.splitRulings();
         totTimeout += handler.timedOutCloses();
         totFee += handler.feeRulings();
+        emit log_named_string("v7 commission jobs / custom timeouts / auto-releases refused", string.concat(vm.toString(handler.commissionJobs()), " / ", vm.toString(handler.customTimeouts()), " / ", vm.toString(handler.blockedAutoReleases())));
         emit log_named_uint("v5 releases after review", handler.reviewReleases());
         emit log_named_string("v6 deferred settlements / owed withdrawals", string.concat(vm.toString(handler.deferrals()), " / ", vm.toString(handler.withdrawals())));
         emit log_named_string("v4 paths hit (split rulings / timed-out closes / rulings with a fee)", string.concat(vm.toString(handler.splitRulings()), " / ", vm.toString(handler.timedOutCloses()), " / ", vm.toString(handler.feeRulings())));

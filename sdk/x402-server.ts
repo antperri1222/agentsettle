@@ -12,6 +12,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { getAddress, recoverMessageAddress, type Address, type Hex } from 'viem';
 import type { AgentSettleClient } from './client.ts';
+import { DEFAULT_JOB_OPTIONS } from './client.ts';
 import type { RelayClient } from './relay.ts';
 import { canonicalTerms, formatUsdcUnits, hashEvidence, hashTerms, parseUsdcUnits, type TaskTermsV1 } from './terms.ts';
 import {
@@ -169,6 +170,12 @@ export function agentSettleX402(o: AgentSettleX402Options): Middleware {
     if (job.milestoneCount !== 1) throw new Reject('invalid_payment_requirements', 'x402 escrow jobs are single-payment');
     if (Number(job.deadline) !== terms.deadline) throw new Reject('invalid_payment_requirements', 'Job deadline differs from the terms');
     if (!arbiterSet.has(getAddress(job.arbiter))) throw new Reject('invalid_payment_requirements', `Arbiter ${job.arbiter} is not one this provider accepts`);
+    // v7 job options are the buyer's choice, so a provider that serves requests automatically must check them: a
+    // commission would pay it less than the price, and the others would leave it worse off than the standard terms.
+    const opt = job.options;
+    if (opt.commissionBps !== 0 || opt.requireApproval || opt.timeoutProviderShareBps < DEFAULT_JOB_OPTIONS.timeoutProviderShareBps || opt.arbiterTimeout > DEFAULT_JOB_OPTIONS.arbiterTimeout) {
+      throw new Reject('invalid_payment_requirements', `Job #${jobId} has custom options (commission, explicit approval or timeout terms); this endpoint accepts standard jobs only`);
+    }
     if (terms.deadline - t < (route.minWorkSeconds ?? 60)) throw new Reject('invalid_payment_requirements', 'Too little time left before the job deadline');
 
     if (Math.abs(t - p.issuedAt) > AUTH_WINDOW_SECONDS) throw new Reject('invalid_payload', 'Authorization expired; sign again');

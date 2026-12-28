@@ -22,6 +22,12 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
  *      v6: a payout that fails (e.g. the token issuer has blocklisted the recipient) no longer reverts the settlement.
  *      The amount is recorded as `owed` to that recipient and the other parties are paid as usual. The recipient can
  *      withdraw it later with withdrawOwed, only to its own address.
+ *      v7: optional per-job terms, fixed when the job is funded and visible to the provider before it starts work:
+ *      a marketplace commission (a share of whatever is paid to the provider, never taken on refunds), explicit
+ *      approval only (no release when the review period ends), and what happens if the arbiter never rules (how long
+ *      to wait, and the provider's share). Jobs created without options behave exactly as in v6. An agent key can only
+ *      name marketplaces its owner has approved, up to a commission the owner sets. Owners can approve or remove many
+ *      providers in one call.
  *      v3: a job can be split into up to MAX_MILESTONES milestones (e.g. 30% draft, 70% final). The provider delivers
  *      and the buyer approves one milestone at a time, and each approval releases that milestone's amount. A dispute,
  *      refund or ruling only ever concerns what has not been released yet. A one-milestone job behaves exactly like v2.
@@ -77,9 +83,18 @@ contract AgentEscrow is ReentrancyGuard {
         bool active;
     }
 
+    /// @notice v7: optional terms of one job. Fixed at funding.
+    struct JobOptions {
+        address marketplace; // receives the commission (zero = no commission)
+        uint16 commissionBps; // share of every gross amount released to the provider
+        bool requireApproval; // true: silence never releases a delivery; it needs approval or a ruling
+        uint32 arbiterTimeout; // seconds a dispute waits for the arbiter before either party can close it
+        uint16 timeoutProviderShareBps; // provider's share of the remainder when a dispute times out
+    }
+
     uint64 public constant MAX_DURATION = 90 days;
     uint16 public constant MAX_FEE_BPS = 1000; // 10%
-    uint8 public constant VERSION = 6;
+    uint8 public constant VERSION = 7;
     uint32 public constant DEFAULT_REVIEW_PERIOD = 3 days;
     uint32 public constant MIN_REVIEW_PERIOD = 1 hours;
     uint32 public constant MAX_REVIEW_PERIOD = 30 days;
@@ -88,6 +103,9 @@ contract AgentEscrow is ReentrancyGuard {
     uint64 public constant ARBITER_TIMEOUT = 30 days;
     uint16 public constant TIMEOUT_PROVIDER_SHARE_BPS = 5000;
     uint8 public constant MAX_MILESTONES = 10;
+    uint16 public constant MAX_COMMISSION_BPS = 3000; // 30%
+    uint32 public constant MIN_ARBITER_TIMEOUT = 7 days;
+    uint32 public constant MAX_ARBITER_TIMEOUT = 90 days;
 
     IERC20 public immutable usdc;
     address public immutable treasury;
@@ -107,6 +125,11 @@ contract AgentEscrow is ReentrancyGuard {
     mapping(address => mapping(address => mapping(address => bool))) public providerAllowed;
     /// @notice owner => agent => arbiter => allowed
     mapping(address => mapping(address => mapping(address => bool))) public arbiterAllowed;
+    /// @notice v7: owner => agent => marketplace => highest commission the agent may agree to (0 = not allowed)
+    mapping(address => mapping(address => mapping(address => uint16))) public marketplaceMaxBps;
+    /// @dev v7: only stored for jobs created with options; arbiterTimeout == 0 means "no options, use the defaults".
+    mapping(uint256 => JobOptions) internal _options;
+
     /// @notice An arbiter's published fee. Increases wait ARBITER_FEE_DELAY; decreases apply at once.
     struct ArbiterFee {
         uint16 current;
@@ -148,6 +171,9 @@ contract AgentEscrow is ReentrancyGuard {
     error ReviewPeriodNotOver();
     error ReviewPeriodOver();
     error NothingOwed();
+    error MarketplaceNotAllowed();
+    error InvalidOptions();
+    error ApprovalRequired();
     error TransferOutOfGas();
 
     event JobCreated(
@@ -163,13 +189,24 @@ contract AgentEscrow is ReentrancyGuard {
     );
     /// @notice Emitted right after JobCreated for jobs with two or more milestones (absent for a single payment).
     event MilestonesSet(uint256 indexed id, uint256[] amounts);
+    /// @notice v7: emitted right after JobCreated for jobs created with options.
+    event JobOptionsSet(
+        uint256 indexed id,
+        address indexed marketplace,
+        uint16 commissionBps,
+        bool requireApproval,
+        uint32 arbiterTimeout,
+        uint16 timeoutProviderShareBps
+    );
+    /// @notice v7: the marketplace's share of a release or ruling. Emitted right after the event with the payout.
+    event CommissionPaid(uint256 indexed id, address indexed marketplace, uint256 amount);
     event EvidenceSubmitted(uint256 indexed id, bytes32 indexed evidenceHash, uint256 milestone);
     /// @notice A milestone other than the last was approved and paid; the job stays open for the next one.
     event MilestoneReleased(
         uint256 indexed id, uint256 indexed milestone, uint256 providerPayout, uint256 protocolFee, address by
     );
     event DisputeOpened(uint256 indexed id, address indexed by);
-    /// @notice A dispute was closed by the arbiter's ruling, or as an even split after ARBITER_TIMEOUT (timedOut).
+    /// @notice A dispute was closed by the arbiter's ruling, or with the job's timeout outcome when the arbiter never ruled (timedOut).
     ///         Amounts cover the unreleased remainder only. Replaces PaymentReleased/JobRefunded for rulings.
     event DisputeResolved(
         uint256 indexed id,
@@ -201,6 +238,9 @@ contract AgentEscrow is ReentrancyGuard {
     );
     event PolicyRevoked(address indexed owner, address indexed agent);
     event ProviderAllowlistSet(address indexed owner, address indexed agent, address indexed provider, bool allowed);
+    event MarketplaceAllowlistSet(
+        address indexed owner, address indexed agent, address indexed marketplace, uint16 maxCommissionBps
+    );
     event ArbiterAllowlistSet(address indexed owner, address indexed agent, address indexed arbiter, bool allowed);
 
     constructor(address usdc_, address treasury_, uint16 feeBps_) {
@@ -248,10 +288,20 @@ contract AgentEscrow is ReentrancyGuard {
         return p == 0 ? DEFAULT_REVIEW_PERIOD : p;
     }
 
-    /// @notice When the buyer's review of the current delivery ends (0 if nothing is awaiting review).
+    /// @notice v7: the job's options; the defaults for a job created without any.
+    function getJobOptions(uint256 id) public view returns (JobOptions memory o) {
+        o = _options[id];
+        if (o.arbiterTimeout == 0) {
+            o.arbiterTimeout = uint32(ARBITER_TIMEOUT);
+            o.timeoutProviderShareBps = TIMEOUT_PROVIDER_SHARE_BPS;
+        }
+    }
+
+    /// @notice When the buyer's review of the current delivery ends (0 if nothing is awaiting review, or if the job
+    ///         requires explicit approval, in which case the review never ends on its own).
     function reviewEndsAt(uint256 id) public view returns (uint256) {
         Job storage job = _jobs[id];
-        if (job.status != Status.Delivered) return 0;
+        if (job.status != Status.Delivered || _options[id].requireApproval) return 0;
         return uint256(job.deliveredAt) + job.reviewPeriod;
     }
 
@@ -268,7 +318,8 @@ contract AgentEscrow is ReentrancyGuard {
         return (f.current, f.pending, f.effectiveAt);
     }
 
-    /// @notice How a ruling of `providerShareBps` would divide `amount` held under a job with `arbiterFeeBps_`.
+    /// @notice How a ruling of `providerShareBps` would divide `amount` held under a job with `arbiterFeeBps_` and no
+    ///         commission. For an existing job use quoteJobRuling, which includes its commission.
     function quoteRuling(uint256 amount, uint16 providerShareBps, uint16 arbiterFeeBps_)
         public
         view
@@ -279,6 +330,38 @@ contract AgentEscrow is ReentrancyGuard {
         uint256 providerGross = (rest * providerShareBps) / 10_000;
         buyerRefund = rest - providerGross;
         (providerPayout, protocolFee) = quote(providerGross);
+    }
+
+    /// @notice v7: how `gross` released to the provider of job `id` is divided (e.g. one milestone's amount).
+    function quoteJobRelease(uint256 id, uint256 gross)
+        public
+        view
+        returns (uint256 providerPayout, uint256 protocolFee, uint256 commission)
+    {
+        (providerPayout, protocolFee) = quote(gross);
+        commission = (gross * _options[id].commissionBps) / 10_000;
+        providerPayout -= commission;
+    }
+
+    /// @notice v7: how the arbiter's ruling of `providerShareBps` would divide everything job `id` still holds.
+    function quoteJobRuling(uint256 id, uint16 providerShareBps)
+        external
+        view
+        returns (uint256 providerPayout, uint256 protocolFee, uint256 commission, uint256 buyerRefund, uint256 arbiterFee)
+    {
+        return _quoteJobRuling(id, remaining(id), providerShareBps, _jobs[id].arbiterFeeBps);
+    }
+
+    function _quoteJobRuling(uint256 id, uint256 amount, uint16 providerShareBps, uint16 arbiterFeeBps_)
+        internal
+        view
+        returns (uint256 providerPayout, uint256 protocolFee, uint256 commission, uint256 buyerRefund, uint256 arbiterFee)
+    {
+        arbiterFee = (amount * arbiterFeeBps_) / 10_000;
+        uint256 rest = amount - arbiterFee;
+        uint256 providerGross = (rest * providerShareBps) / 10_000;
+        buyerRefund = rest - providerGross;
+        (providerPayout, protocolFee, commission) = quoteJobRelease(id, providerGross);
     }
 
     function dayIndex(uint256 timestamp) public pure returns (uint256) {
@@ -311,6 +394,23 @@ contract AgentEscrow is ReentrancyGuard {
         if (provider == address(0)) revert InvalidAddress();
         providerAllowed[msg.sender][agent][provider] = allowed;
         emit ProviderAllowlistSet(msg.sender, agent, provider, allowed);
+    }
+
+    /// @notice v7: allows (or removes) many providers for `agent` in one transaction.
+    function setProvidersAllowed(address agent, address[] calldata providers, bool allowed) external {
+        for (uint256 i; i < providers.length; ++i) {
+            if (providers[i] == address(0)) revert InvalidAddress();
+            providerAllowed[msg.sender][agent][providers[i]] = allowed;
+            emit ProviderAllowlistSet(msg.sender, agent, providers[i], allowed);
+        }
+    }
+
+    /// @notice v7: lets `agent` create jobs that pay `marketplace` a commission of up to `maxCommissionBps` (0 = none).
+    function setMarketplaceAllowed(address agent, address marketplace, uint16 maxCommissionBps) external {
+        if (marketplace == address(0) || marketplace == agent) revert InvalidAddress();
+        if (maxCommissionBps > MAX_COMMISSION_BPS) revert InvalidAmount();
+        marketplaceMaxBps[msg.sender][agent][marketplace] = maxCommissionBps;
+        emit MarketplaceAllowlistSet(msg.sender, agent, marketplace, maxCommissionBps);
     }
 
     /// @notice Which arbiters `agent` may name on jobs it funds from the caller's allowance.
@@ -355,6 +455,22 @@ contract AgentEscrow is ReentrancyGuard {
         bytes32 clientRef
     ) external nonReentrant returns (uint256 id) {
         id = _create(msg.sender, address(0), provider, arbiter, milestones, deadline, termsHash, clientRef);
+        _pull(id);
+    }
+
+    /// @notice v7: createJob with per-job options (see JobOptions). All fields are explicit: there are no defaults.
+    function createJobWithOptions(
+        address provider,
+        address arbiter,
+        uint256[] calldata milestones,
+        uint64 deadline,
+        bytes32 termsHash,
+        bytes32 clientRef,
+        JobOptions calldata options
+    ) external nonReentrant returns (uint256 id) {
+        id = _create(msg.sender, address(0), provider, arbiter, milestones, deadline, termsHash, clientRef);
+        _setOptions(id, options);
+        _pull(id);
     }
 
     /// @notice Called by an agent key; funds are pulled from `owner`, who must have set a policy for msg.sender.
@@ -367,6 +483,34 @@ contract AgentEscrow is ReentrancyGuard {
         bytes32 termsHash,
         bytes32 clientRef
     ) external nonReentrant returns (uint256 id) {
+        _authorizeSpend(owner, provider, arbiter, milestones);
+        id = _create(owner, msg.sender, provider, arbiter, milestones, deadline, termsHash, clientRef);
+        _pull(id);
+    }
+
+    /// @notice v7: createJobAsAgent with per-job options. A commission is only allowed to a marketplace the owner has
+    ///         approved for this agent, up to the owner's limit.
+    function createJobAsAgentWithOptions(
+        address owner,
+        address provider,
+        address arbiter,
+        uint256[] calldata milestones,
+        uint64 deadline,
+        bytes32 termsHash,
+        bytes32 clientRef,
+        JobOptions calldata options
+    ) external nonReentrant returns (uint256 id) {
+        _authorizeSpend(owner, provider, arbiter, milestones);
+        if (options.commissionBps > marketplaceMaxBps[owner][msg.sender][options.marketplace]) {
+            revert MarketplaceNotAllowed();
+        }
+        id = _create(owner, msg.sender, provider, arbiter, milestones, deadline, termsHash, clientRef);
+        _setOptions(id, options);
+        _pull(id);
+    }
+
+    /// @dev Checks msg.sender's policy from `owner` and records the spend.
+    function _authorizeSpend(address owner, address provider, address arbiter, uint256[] calldata milestones) internal {
         uint256 amount = _sum(milestones);
         SpendPolicy memory p = policies[owner][msg.sender];
         if (!p.active || block.timestamp >= p.expiresAt) revert PolicyInactive();
@@ -377,7 +521,34 @@ contract AgentEscrow is ReentrancyGuard {
         uint256 spent = spentPerDay[owner][msg.sender][day] + amount;
         if (spent > p.dailyCap) revert DailyCapExceeded();
         spentPerDay[owner][msg.sender][day] = spent;
-        id = _create(owner, msg.sender, provider, arbiter, milestones, deadline, termsHash, clientRef);
+    }
+
+    /// @dev v7: validates and stores a new job's options. A commission needs a marketplace and the other way round. The
+    ///      marketplace is paid from the provider's side, so like the provider it can never be the arbiter.
+    function _setOptions(uint256 id, JobOptions calldata o) internal {
+        Job storage job = _jobs[id];
+        if ((o.marketplace == address(0)) != (o.commissionBps == 0)) revert InvalidOptions();
+        if (o.commissionBps > MAX_COMMISSION_BPS || o.timeoutProviderShareBps > 10_000) revert InvalidOptions();
+        if (o.arbiterTimeout < MIN_ARBITER_TIMEOUT || o.arbiterTimeout > MAX_ARBITER_TIMEOUT) revert InvalidOptions();
+        if (
+            o.marketplace != address(0)
+                && (
+                    o.marketplace == job.buyer || o.marketplace == job.provider || o.marketplace == job.arbiter
+                        || o.marketplace == job.agent
+                )
+        ) revert InvalidAddress();
+        _options[id] = o;
+        emit JobOptionsSet(
+            id, o.marketplace, o.commissionBps, o.requireApproval, o.arbiterTimeout, o.timeoutProviderShareBps
+        );
+    }
+
+    /// @dev Takes the job's amount from the buyer. Always the last step of creating a job.
+    function _pull(uint256 id) internal {
+        uint256 amount = _jobs[id].amount;
+        uint256 beforeBalance = usdc.balanceOf(address(this));
+        usdc.safeTransferFrom(_jobs[id].buyer, address(this), amount);
+        if (usdc.balanceOf(address(this)) - beforeBalance != amount) revert FeeOnTransferNotSupported();
     }
 
     /// @dev Validates the milestone list (1..MAX_MILESTONES entries, each non-zero) and returns the total.
@@ -410,7 +581,7 @@ contract AgentEscrow is ReentrancyGuard {
         if (termsHash == bytes32(0) || clientRef == bytes32(0)) revert InvalidCommitment();
         if (jobIdByRef[buyer][clientRef] != 0) revert DuplicateClientRef();
 
-        // Effects before the external call; the whole tx reverts if the transfer fails or is short.
+        // Effects only; the caller pulls the funds last (_pull), and the whole tx reverts if that fails or is short.
         id = ++nextId;
         jobIdByRef[buyer][clientRef] = id;
         // Field by field (not a struct literal) to stay within the EVM stack limit.
@@ -431,10 +602,6 @@ contract AgentEscrow is ReentrancyGuard {
         if (milestones.length > 1) _milestoneAmounts[id] = milestones;
         emit JobCreated(id, buyer, provider, agent, arbiter, amount, deadline, termsHash, clientRef);
         if (milestones.length > 1) emit MilestonesSet(id, milestones);
-
-        uint256 beforeBalance = usdc.balanceOf(address(this));
-        usdc.safeTransferFrom(buyer, address(this), amount);
-        if (usdc.balanceOf(address(this)) - beforeBalance != amount) revert FeeOnTransferNotSupported();
     }
 
     // ─────────────────────────── lifecycle ───────────────────────────
@@ -471,6 +638,7 @@ contract AgentEscrow is ReentrancyGuard {
     function releaseAfterReview(uint256 id) external nonReentrant {
         Job storage job = _jobs[id];
         if (job.status != Status.Delivered) revert InvalidState();
+        if (_options[id].requireApproval) revert ApprovalRequired();
         if (block.timestamp < uint256(job.deliveredAt) + job.reviewPeriod) revert ReviewPeriodNotOver();
         emit ReleasedAfterReview(id, job.milestonesPaid, msg.sender);
         _releaseDelivered(id, job);
@@ -489,10 +657,11 @@ contract AgentEscrow is ReentrancyGuard {
         job.released += amount;
         job.milestonesPaid = uint8(milestone + 1);
         job.status = Status.Funded;
-        (uint256 payout, uint256 fee) = quote(amount);
+        (uint256 payout, uint256 fee, uint256 commission) = quoteJobRelease(id, amount);
         emit MilestoneReleased(id, milestone, payout, fee, msg.sender);
         _send(id, job.provider, payout);
         _send(id, treasury, fee);
+        _sendCommission(id, commission);
     }
 
     /// @notice A party can dispute a funded or delivered job; only the job's named arbiter decides, and only about
@@ -502,9 +671,11 @@ contract AgentEscrow is ReentrancyGuard {
         if (!_isBuyerSide(job) && msg.sender != job.provider) revert Forbidden();
         if (job.status != Status.Funded && job.status != Status.Delivered) revert InvalidState();
         // v5: once the review period has passed, the buyer side has accepted the delivery by not responding.
-        if (job.status == Status.Delivered && _isBuyerSide(job) && block.timestamp >= uint256(job.deliveredAt) + job.reviewPeriod) {
-            revert ReviewPeriodOver();
-        }
+        // v7: unless the job requires explicit approval. Then silence means nothing, and either side can still dispute.
+        if (
+            job.status == Status.Delivered && _isBuyerSide(job) && !_options[id].requireApproval
+                && block.timestamp >= uint256(job.deliveredAt) + job.reviewPeriod
+        ) revert ReviewPeriodOver();
         job.status = Status.Disputed;
         job.disputedAt = uint64(block.timestamp);
         emit DisputeOpened(id, msg.sender);
@@ -520,14 +691,15 @@ contract AgentEscrow is ReentrancyGuard {
         _settleDispute(id, job, providerShareBps, job.arbiterFeeBps, false);
     }
 
-    /// @notice If the arbiter has not ruled ARBITER_TIMEOUT after the dispute opened, either party can close it as
-    ///         an even split. The arbiter earns no fee.
+    /// @notice If the arbiter has not ruled in time, either party can close the dispute with the outcome fixed when the
+    ///         job was funded (by default an even split after ARBITER_TIMEOUT). The arbiter earns no fee.
     function resolveTimedOut(uint256 id) external nonReentrant {
         Job storage job = _jobs[id];
         if (!_isBuyerSide(job) && msg.sender != job.provider) revert Forbidden();
         if (job.status != Status.Disputed) revert InvalidState();
-        if (block.timestamp < uint256(job.disputedAt) + ARBITER_TIMEOUT) revert ArbiterTimeoutNotReached();
-        _settleDispute(id, job, TIMEOUT_PROVIDER_SHARE_BPS, 0, true);
+        JobOptions memory o = getJobOptions(id);
+        if (block.timestamp < uint256(job.disputedAt) + o.arbiterTimeout) revert ArbiterTimeoutNotReached();
+        _settleDispute(id, job, o.timeoutProviderShareBps, 0, true);
     }
 
     /// @notice Buyer side can reclaim the unreleased remainder when the provider did not deliver before the deadline.
@@ -553,16 +725,19 @@ contract AgentEscrow is ReentrancyGuard {
         job.status = Status.Paid; // effects before interactions
         job.released = job.amount;
         job.milestonesPaid = job.milestoneCount;
-        (uint256 payout, uint256 fee) = quote(amount);
+        (uint256 payout, uint256 fee, uint256 commission) = quoteJobRelease(id, amount);
         emit PaymentReleased(id, payout, fee, msg.sender);
         _send(id, job.provider, payout);
         _send(id, treasury, fee);
+        _sendCommission(id, commission);
     }
 
-    /// @dev Divides everything still held: arbiter fee first, then provider share (minus protocol fee) and buyer refund.
+    /// @dev Divides everything still held: arbiter fee first, then the buyer's refund and the provider's share (minus
+    ///      the protocol fee and any commission).
     function _settleDispute(uint256 id, Job storage job, uint16 providerShareBps, uint16 feeBps_, bool timedOut) internal {
         uint256 amount = job.amount - job.released;
-        (uint256 payout, uint256 fee, uint256 refund, uint256 arbiterFee) = quoteRuling(amount, providerShareBps, feeBps_);
+        (uint256 payout, uint256 fee, uint256 commission, uint256 refund, uint256 arbiterFee) =
+            _quoteJobRuling(id, amount, providerShareBps, feeBps_);
         // Effects before interactions.
         job.status = providerShareBps == 10_000 ? Status.Paid : providerShareBps == 0 ? Status.Refunded : Status.Split;
         job.released = job.amount;
@@ -572,6 +747,14 @@ contract AgentEscrow is ReentrancyGuard {
         _send(id, treasury, fee);
         _send(id, job.buyer, refund);
         _send(id, job.arbiter, arbiterFee);
+        _sendCommission(id, commission);
+    }
+
+    function _sendCommission(uint256 id, uint256 commission) internal {
+        if (commission == 0) return;
+        address marketplace = _options[id].marketplace;
+        emit CommissionPaid(id, marketplace, commission);
+        _send(id, marketplace, commission);
     }
 
     /// @dev Returns everything still held to the buyer. Milestones already released stay with the provider.

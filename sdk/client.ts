@@ -2,6 +2,7 @@ import {
   BaseError,
   WaitForTransactionReceiptTimeoutError,
   ContractFunctionRevertedError,
+  ContractFunctionZeroDataError,
   decodeEventLog,
   getAddress,
   zeroAddress,
@@ -20,9 +21,28 @@ import { clientRefFromKey } from './terms.ts';
 import { envBuilderCodeSuffix } from './builder-code.ts';
 
 export const JOB_STATUS = ['None', 'Funded', 'Delivered', 'Disputed', 'Paid', 'Refunded', 'Split'] as const;
-/** How long a disputed job waits for its arbiter before either party can close it as an even split (contract v4). */
+/** How long a disputed job waits for its arbiter by default before either party can close it (contract v4; v7 jobs can differ). */
 export const ARBITER_TIMEOUT_SECONDS = 30n * 86_400n;
 export type JobStatus = (typeof JOB_STATUS)[number];
+
+/** v7: terms of one job beyond the basics, fixed when it is funded. */
+export interface JobOptions {
+  /** Receives the commission; null = none. */
+  marketplace: Address | null;
+  /** The marketplace's share (basis points, max 3000) of everything paid to the provider. Never taken on refunds. */
+  commissionBps: number;
+  /** true: a delivery is only paid after approval or a ruling, never because the review period ran out. */
+  requireApproval: boolean;
+  /** Seconds a dispute waits for the arbiter before either party can close it (7 to 90 days). */
+  arbiterTimeout: bigint;
+  /** The provider's share (basis points) of what is still held when a dispute is closed that way. */
+  timeoutProviderShareBps: number;
+}
+export const DEFAULT_JOB_OPTIONS: Readonly<JobOptions> = Object.freeze({
+  marketplace: null, commissionBps: 0, requireApproval: false, arbiterTimeout: ARBITER_TIMEOUT_SECONDS, timeoutProviderShareBps: 5000,
+});
+const sameOptions = (a: JobOptions, b: JobOptions) => a.marketplace === b.marketplace && a.commissionBps === b.commissionBps
+  && a.requireApproval === b.requireApproval && a.arbiterTimeout === b.arbiterTimeout && a.timeoutProviderShareBps === b.timeoutProviderShareBps;
 
 /**
  * Distinct lifecycle stages a write passes through. The dashboard must never collapse these:
@@ -77,6 +97,8 @@ export interface Job {
   milestoneCount: number;
   /** Milestones approved so far; while the job is open this is also the index of the current milestone. */
   milestonesPaid: number;
+  /** v7: marketplace commission, explicit approval and timeout outcome (the defaults on older contracts). */
+  options: JobOptions;
 }
 
 export interface Milestone { index: number; amount: bigint; evidenceHash: Hex | null; released: boolean }
@@ -162,12 +184,15 @@ export class AgentSettleClient {
   readonly publicClient: PublicClient;
   readonly escrow: Address;
   readonly token: Address;
+  /** The contract's VERSION (0 if it predates the constant). Job options need 7 or later. */
+  readonly contractVersion: number;
   readonly wallet?: Wallet;
   private onStage?: ConnectOptions['onStage'];
   private readonly confirmTimeoutMs: number;
   private readonly dataSuffix: Hex | undefined;
 
-  private constructor(o: ConnectOptions, token: Address) {
+  private constructor(o: ConnectOptions, token: Address, version: number) {
+    this.contractVersion = version;
     this.network = o.network;
     this.publicClient = o.publicClient;
     this.escrow = getAddress(o.escrowAddress);
@@ -204,7 +229,14 @@ export class AgentSettleClient {
     }
     const decimals = await o.publicClient.readContract({ address: token, abi: mockUsdcAbi, functionName: 'decimals' });
     if (decimals !== 6) throw new AgentSettleError('AssetMismatch', `Token has ${decimals} decimals, expected 6`);
-    return new AgentSettleClient(o, token);
+    // Only "this contract has no VERSION" counts as old. A network error must not: treating a v7 contract as older would
+    // hide a job's commission from the provider.
+    const version = await o.publicClient.readContract({ address: o.escrowAddress, abi: agentEscrowAbi, functionName: 'VERSION' })
+      .then(Number, (e) => {
+        if (e instanceof BaseError && e.walk((x) => x instanceof ContractFunctionZeroDataError || x instanceof ContractFunctionRevertedError)) return 0;
+        throw e;
+      });
+    return new AgentSettleClient(o, token, version);
   }
 
   get account(): Address {
@@ -215,7 +247,10 @@ export class AgentSettleClient {
   // ───────────── reads ─────────────
 
   async getJob(id: bigint): Promise<Job> {
-    const j = await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'getJob', args: [id] });
+    const [j, options] = await Promise.all([
+      this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'getJob', args: [id] }),
+      this.getJobOptions(id),
+    ]);
     return {
       id,
       buyer: j.buyer,
@@ -226,7 +261,7 @@ export class AgentSettleClient {
       disputedAt: (j as { disputedAt?: bigint }).disputedAt ? BigInt((j as { disputedAt?: bigint }).disputedAt!) : null,
       deliveredAt: (j as { deliveredAt?: bigint }).deliveredAt ? BigInt((j as { deliveredAt?: bigint }).deliveredAt!) : null,
       reviewPeriod: BigInt((j as { reviewPeriod?: number }).reviewPeriod ?? 0),
-      reviewEndsAt: JOB_STATUS[j.status] === 'Delivered' && (j as { deliveredAt?: bigint }).deliveredAt && (j as { reviewPeriod?: number }).reviewPeriod
+      reviewEndsAt: JOB_STATUS[j.status] === 'Delivered' && !options.requireApproval && (j as { deliveredAt?: bigint }).deliveredAt && (j as { reviewPeriod?: number }).reviewPeriod
         ? BigInt((j as { deliveredAt?: bigint }).deliveredAt!) + BigInt((j as { reviewPeriod?: number }).reviewPeriod!) : null,
       amount: j.amount,
       deadline: j.deadline,
@@ -238,7 +273,33 @@ export class AgentSettleClient {
       remaining: j.amount - j.released,
       milestoneCount: Number(j.milestoneCount),
       milestonesPaid: Number(j.milestonesPaid),
+      options,
     };
+  }
+
+  /** v7: a job's options. On older contracts every job has the defaults. */
+  async getJobOptions(id: bigint): Promise<JobOptions> {
+    if (this.contractVersion < 7) return { ...DEFAULT_JOB_OPTIONS };
+    const o = await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'getJobOptions', args: [id] });
+    return {
+      marketplace: o.marketplace === zeroAddress ? null : getAddress(o.marketplace), commissionBps: Number(o.commissionBps),
+      requireApproval: o.requireApproval, arbiterTimeout: BigInt(o.arbiterTimeout), timeoutProviderShareBps: Number(o.timeoutProviderShareBps),
+    };
+  }
+
+  /** How `amount` released on `job` (e.g. one milestone) divides, including any marketplace commission. */
+  async quoteRelease(job: Job, amount: bigint): Promise<{ providerPayout: bigint; protocolFee: bigint; commission: bigint }> {
+    if (this.contractVersion < 7) return { ...(await this.quote(amount)), commission: 0n };
+    const [providerPayout, protocolFee, commission] = await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'quoteJobRelease', args: [job.id, amount] });
+    return { providerPayout, protocolFee, commission };
+  }
+
+  /** How ending `job`'s dispute would divide what it still holds. `timedOut` = closed because the arbiter never ruled. */
+  async quoteDispute(job: Job, providerShareBps: number, timedOut = false) {
+    const arbiterFee = timedOut ? 0n : (job.remaining * BigInt(job.arbiterFeeBps)) / 10_000n;
+    const rest = job.remaining - arbiterFee;
+    const gross = (rest * BigInt(providerShareBps)) / 10_000n;
+    return { ...(await this.quoteRelease(job, gross)), buyerRefund: rest - gross, arbiterFee };
   }
 
   /** Each milestone's amount, delivered evidence (if any) and whether it has been paid out. */
@@ -404,21 +465,30 @@ export class AgentSettleClient {
     provider: Address; arbiter: Address; amount: bigint; deadline: bigint; termsHash: Hex; idempotencyKey: string; owner?: Address;
     /** Optional split into milestones (in order); must sum to `amount`. Omit for a single payment. */
     milestones?: bigint[];
+    /** v7 contracts: marketplace commission, explicit approval, timeout outcome. Anything left out keeps its default. */
+    options?: Partial<JobOptions>;
   }): Promise<{ jobId: bigint; reused: boolean; receipt: TxReceipt | null }> {
     const milestones = p.milestones?.length ? p.milestones : [p.amount];
     if (milestones.reduce((a, b) => a + b, 0n) !== p.amount) throw new AgentSettleError('InvalidMilestones', 'Milestone amounts must add up to the job amount');
+    const options: JobOptions = { ...DEFAULT_JOB_OPTIONS, ...p.options };
+    if (options.marketplace) options.marketplace = getAddress(options.marketplace);
+    const custom = !sameOptions(options, DEFAULT_JOB_OPTIONS);
+    if (custom && this.contractVersion < 7) throw new AgentSettleError('OptionsNotSupported', `This escrow contract is version ${this.contractVersion}; job options need version 7`);
     const clientRef = clientRefFromKey(p.idempotencyKey);
     const buyer = p.owner ?? this.account;
     const existing = await this.jobIdByRef(buyer, clientRef);
     if (existing !== 0n) {
       const job = await this.getJob(existing);
-      const same = job.provider === getAddress(p.provider) && job.arbiter === getAddress(p.arbiter) && job.amount === p.amount && job.termsHash === p.termsHash;
+      const same = job.provider === getAddress(p.provider) && job.arbiter === getAddress(p.arbiter) && job.amount === p.amount && job.termsHash === p.termsHash && sameOptions(job.options, options);
       if (!same) throw new AgentSettleError('IdempotencyConflict', 'Idempotency key was already used with different parameters');
       return { jobId: existing, reused: true, receipt: null };
     }
-    const receipt = p.owner
-      ? await this.send('createJobAsAgent', this.escrow, agentEscrowAbi, 'createJobAsAgent', [p.owner, p.provider, p.arbiter, milestones, p.deadline, p.termsHash, clientRef])
-      : await this.send('createJob', this.escrow, agentEscrowAbi, 'createJob', [p.provider, p.arbiter, milestones, p.deadline, p.termsHash, clientRef]);
+    const base = [p.provider, p.arbiter, milestones, p.deadline, p.termsHash, clientRef] as const;
+    const fn = `createJob${p.owner ? 'AsAgent' : ''}${custom ? 'WithOptions' : ''}`;
+    const receipt = await this.send(fn, this.escrow, agentEscrowAbi, fn, [
+      ...(p.owner ? [p.owner] : []), ...base,
+      ...(custom ? [{ ...options, marketplace: options.marketplace ?? zeroAddress, arbiterTimeout: Number(options.arbiterTimeout) }] : []),
+    ]);
     const r = await this.publicClient.getTransactionReceipt({ hash: receipt.hash });
     for (const log of r.logs) {
       if (getAddress(log.address) !== this.escrow) continue;
@@ -442,7 +512,7 @@ export class AgentSettleClient {
     if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) throw new AgentSettleError('InvalidShare', 'The provider share must be a whole number of basis points from 0 to 10000');
     return this.send('resolve', this.escrow, agentEscrowAbi, 'resolve', [id, bps]);
   }
-  /** Either party closes a dispute the arbiter hasn't ruled on within 30 days: an even split, no arbiter fee. */
+  /** Either party closes a dispute the arbiter hasn't ruled on in time (30 days and an even split, unless the job says otherwise). */
   resolveTimedOut(id: bigint) { return this.send('resolveTimedOut', this.escrow, agentEscrowAbi, 'resolveTimedOut', [id]); }
   /** v5: releases a delivery whose review period ended without approval or dispute (anyone may call; pays the provider). */
   releaseAfterReview(id: bigint) { return this.send('releaseAfterReview', this.escrow, agentEscrowAbi, 'releaseAfterReview', [id]); }
@@ -461,6 +531,17 @@ export class AgentSettleClient {
   }
   /** v6: pays `account`'s owed balance to `account` itself (anyone may call; funds never go elsewhere). */
   withdrawOwed(account: Address) { return this.send('withdrawOwed', this.escrow, agentEscrowAbi, 'withdrawOwed', [account]); }
+  /** v7: allows (or removes) many providers for `agent` in one transaction. */
+  setProvidersAllowed(agent: Address, providers: Address[], allowed: boolean) { return this.send('setProvidersAllowed', this.escrow, agentEscrowAbi, 'setProvidersAllowed', [agent, providers, allowed]); }
+  /** v7: lets `agent` agree to a commission of up to `maxBps` (max 3000) for `marketplace`; 0 removes it. */
+  setMarketplaceAllowed(agent: Address, marketplace: Address, maxBps: number) {
+    if (!Number.isInteger(maxBps) || maxBps < 0 || maxBps > 3000) throw new AgentSettleError('InvalidAmount', 'The commission limit must be between 0% and 30%');
+    return this.send('setMarketplaceAllowed', this.escrow, agentEscrowAbi, 'setMarketplaceAllowed', [agent, marketplace, maxBps]);
+  }
+  /** v7: the highest commission `agent` may agree to for `marketplace` on `owner`'s behalf (0 = not allowed). */
+  async marketplaceMaxBps(owner: Address, agent: Address, marketplace: Address): Promise<number> {
+    return Number(await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'marketplaceMaxBps', args: [owner, agent, marketplace] }));
+  }
   /** An arbiter publishes its fee (basis points, max 500). Lower applies now; higher after 7 days. */
   setArbiterFee(bps: number) { return this.send('setArbiterFee', this.escrow, agentEscrowAbi, 'setArbiterFee', [bps]); }
   refundExpired(id: bigint) { return this.send('refundExpired', this.escrow, agentEscrowAbi, 'refundExpired', [id]); }

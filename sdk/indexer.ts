@@ -62,6 +62,10 @@ export interface IndexedJob {
   ruling: { providerShareBps: number; timedOut: boolean } | null;
   /** v6: payouts that could not be delivered (e.g. a blocklisted recipient) and are held as owed to that address. */
   deferred: { recipient: Address; amount: string }[];
+  /** v7: non-default job options, or null for a standard job. */
+  options: { marketplace: Address | null; commissionBps: number; requireApproval: boolean; arbiterTimeoutDays: number; timeoutProviderShareBps: number } | null;
+  /** v7: paid to the marketplace so far, or null. */
+  commission: string | null;
   events: IndexedEvent[];
 }
 
@@ -294,7 +298,7 @@ export class EscrowIndexer {
       const units = (v: string | null) => (v === null ? 0n : parseUsdcUnits(v));
       job.payout = formatUsdcUnits(units(job.payout) + payout);
       job.fee = formatUsdcUnits(units(job.fee) + fee);
-      job.remaining = formatUsdcUnits(BigInt(job.amountUnits) - parseUsdcUnits(job.payout) - parseUsdcUnits(job.fee));
+      job.remaining = formatUsdcUnits(BigInt(job.amountUnits) - parseUsdcUnits(job.payout) - parseUsdcUnits(job.fee) - units(job.commission));
     };
     const all = [...this.committed.map((l) => [l, true] as const), ...this.tentative.map((l) => [l, false] as const)];
     for (const [log, isCommitted] of all) {
@@ -317,7 +321,7 @@ export class EscrowIndexer {
             termsHash: a.termsHash, clientRef: a.clientRef, evidenceHash: null, status: 'Funded', settled: false,
             payout: null, fee: null, totalGasCostWei: '0', events: [],
             milestones: [{ amount: formatUsdcUnits(a.amount), evidenceHash: null, released: false }], milestonesPaid: 0,
-            remaining: formatUsdcUnits(a.amount), refunded: null, arbiterFee: null, ruling: null, deferred: [],
+            remaining: formatUsdcUnits(a.amount), refunded: null, arbiterFee: null, ruling: null, deferred: [], options: null, commission: null,
           };
           ev.detail = { amount: formatUsdcUnits(a.amount), viaAgent: job.agent ? 'yes' : 'no' };
           map.set(id, job);
@@ -330,6 +334,30 @@ export class EscrowIndexer {
             if (job.milestones.length < 2) continue; // a single payment needs no separate row
           }
           break;
+        case 'JobOptionsSet': {
+          if (!job) break;
+          const a = log.args;
+          const market = /^0x0+$/.test(a.marketplace) ? null : getAddress(a.marketplace);
+          job.options = {
+            marketplace: market, commissionBps: Number(a.commissionBps), requireApproval: Boolean(a.requireApproval),
+            arbiterTimeoutDays: Number(a.arbiterTimeout) / 86_400, timeoutProviderShareBps: Number(a.timeoutProviderShareBps),
+          };
+          ev.detail = {
+            ...(market ? { marketplace: market, commission: `${Number(a.commissionBps) / 100}%` } : {}),
+            approval: a.requireApproval ? 'explicit approval required' : 'released if the buyer does not respond',
+            ifNoRuling: `${Number(a.timeoutProviderShareBps) / 100}% to the provider after ${Number(a.arbiterTimeout) / 86_400} days`,
+          };
+          break;
+        }
+        case 'CommissionPaid': {
+          if (!job) break;
+          const paid = BigInt(log.args.amount);
+          job.commission = formatUsdcUnits((job.commission === null ? 0n : parseUsdcUnits(job.commission)) + paid);
+          // Follows the release it belongs to; a terminal event has already set remaining to 0.
+          if (job.remaining !== '0') job.remaining = formatUsdcUnits(parseUsdcUnits(job.remaining) - paid);
+          ev.detail = { marketplace: getAddress(log.args.marketplace), amount: formatUsdcUnits(paid) };
+          break;
+        }
         case 'EvidenceSubmitted': {
           if (!job) break;
           const m = Number(log.args.milestone ?? 0);
@@ -386,7 +414,7 @@ export class EscrowIndexer {
           job.ruling = { providerShareBps: share, timedOut: Boolean(a.timedOut) };
           job.remaining = '0';
           ev.detail = {
-            ruling: a.timedOut ? 'no ruling within 30 days: split evenly' : `${share / 100}% to the provider`,
+            ruling: a.timedOut ? `the arbiter did not rule in time: ${share / 100}% to the provider` : `${share / 100}% to the provider`,
             providerPayout: formatUsdcUnits(a.providerPayout), protocolFee: formatUsdcUnits(a.protocolFee),
             buyerRefund: formatUsdcUnits(a.buyerRefund), ...(a.arbiterFee > 0n ? { arbiterFee: formatUsdcUnits(a.arbiterFee) } : {}),
           };

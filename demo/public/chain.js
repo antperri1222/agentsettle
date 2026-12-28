@@ -46,9 +46,17 @@
       const parts = j.milestones.map((m, i) => `${i + 1}: ${m.amount}${m.released ? ' ✓' : m.evidenceHash ? ' (delivered)' : ''}`);
       box.append(node('p', 'tiny muted', `Milestones ${j.milestonesPaid}/${j.milestones.length} paid · ${parts.join(' · ')} · in escrow ${j.remaining}`));
     }
-    if (j.payout && (j.status === 'Paid' || j.status === 'Split' || (j.milestones && j.milestones.length > 1))) box.append(node('p', 'tiny muted', `Provider received ${j.payout} · protocol fee ${j.fee}`));
+    if (j.options) {
+      const o = j.options;
+      box.append(node('p', 'tiny muted', [
+        o.marketplace ? `${o.commissionBps / 100}% commission to ${role(data, o.marketplace)}` : '',
+        o.requireApproval ? 'needs explicit approval' : '',
+        `if the arbiter never rules: ${o.timeoutProviderShareBps / 100}% to the provider after ${o.arbiterTimeoutDays} days`,
+      ].filter(Boolean).join(' · ')));
+    }
+    if (j.payout && (j.status === 'Paid' || j.status === 'Split' || (j.milestones && j.milestones.length > 1))) box.append(node('p', 'tiny muted', `Provider received ${j.payout} · protocol fee ${j.fee}${j.commission ? ` · marketplace commission ${j.commission}` : ''}`));
     if (j.ruling) {
-      const how = j.ruling.timedOut ? 'No ruling within 30 days: split evenly' : `Arbiter ruled ${j.ruling.providerShareBps / 100}% to the provider`;
+      const how = j.ruling.timedOut ? `No ruling in time: ${j.ruling.providerShareBps / 100}% to the provider` : `Arbiter ruled ${j.ruling.providerShareBps / 100}% to the provider`;
       box.append(node('p', 'tiny muted', `${how}${j.refunded ? ` · buyer refunded ${j.refunded}` : ''}${j.arbiterFee ? ` · arbiter fee ${j.arbiterFee}` : ''}`));
     }
     const terms = node('div', 'tiny muted'); terms.append('terms ', node('span', 'mono', short(j.termsHash)));
