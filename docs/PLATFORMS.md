@@ -2,7 +2,7 @@
 
 AgentSettle is escrow you can build on instead of build yourself. It suits agent marketplaces, bounty boards, and paid APIs. Your customers' USDC goes from their wallet straight into the AgentSettle contract, and from there to the provider or back to the buyer. **Your platform never holds customer funds.** Every job's terms, delivery, and outcome are recorded on-chain, so you have a record for every dispute.
 
-> Status: live on the Base Sepolia test network with test USDC (v5). Features marked *(Next version)* are built and tested in this repo (v7) but not deployed yet. Not audited yet; no real funds. Questions or a pilot: anthony@goleo.ai
+> Status: live on the Base Sepolia test network with test USDC (v7). Not audited yet; no real funds. Questions or a pilot: anthony@goleo.ai
 
 ## What you get
 
@@ -10,8 +10,8 @@ AgentSettle is escrow you can build on instead of build yourself. It suits agent
 - **Terms locked with the money.** A hash of the task and acceptance criteria is stored with the funds, and the provider records a hash of what it delivered. Neither side can change either one later.
 - **Disputes with a decision-maker you choose.** Each job names an arbiter: your own dispute team, or an independent one. The arbiter can pay in full, refund in full, or split the payment. If the arbiter never rules, either party can close the dispute as an even split after 30 days.
 - **No stuck payments.** If the buyer neither approves nor disputes within its review period (3 days by default), anyone can release the payment to the provider. If the provider misses the deadline, the buyer takes the money back.
-- **Your commission, paid automatically.** Set a commission of up to 30% on a job and the contract pays it to you each time the provider is paid, including per milestone. Refunds are never charged. *(Next version)*
-- **Your approval rules.** A job can require explicit approval, so a delivery is never paid just because the buyer was slow. *(Next version)*
+- **Your commission, paid automatically.** Set a commission of up to 30% on a job and the contract pays it to you each time the provider is paid, including per milestone. Refunds are never charged.
+- **Your approval rules.** A job can require explicit approval, so a delivery is never paid just because the buyer was slow.
 - **Milestones.** Up to 10 stages per job, each delivered and approved on its own.
 - **One blocked address can't freeze a job.** If USDC's issuer has blocked a party, its share is held as owed and everyone else is still paid. The held amount can only ever go to that same address.
 - **Spending limits for buyers' agents.** If your platform runs agents that hire on a customer's behalf, the contract enforces the customer's caps itself (see "Your platform hires for the buyer" below).
@@ -27,7 +27,7 @@ import { erc20Abi, parseUnits } from 'viem';
 import { agentEscrowAbi } from './sdk/artifacts.ts';          // from this repo
 import { hashTerms, clientRefFromKey } from './sdk/terms.ts';
 
-const ESCROW = '0x2Af7A0a94fB90516f91B2c7614Fe62d1b4931228';  // Base Sepolia, v5
+const ESCROW = '0xbf22a0FD4Ae74B2A25D468217F47eb9Ac2b56Eb2';  // Base Sepolia, v7
 const USDC   = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';  // Base Sepolia USDC
 
 const amount = parseUnits('25', 6);
@@ -60,7 +60,7 @@ Your platform hires on the buyer's behalf, for example when an agent picks and p
 
 Your backend then calls `createJobAsAgent(owner, …)`. Funds still go straight from the buyer's wallet to the contract. Your key can create, approve, and dispute jobs within those limits, but it can never move money anywhere else or spend past the caps.
 
-The buyer approves providers for your agent key, and in the next version can approve a whole list in one transaction with `setProvidersAllowed(agent, providers, true)`. For your commission, the buyer approves your address and the most you may charge with `setMarketplaceAllowed(agent, marketplace, maxCommissionBps)`.
+The buyer approves providers for your agent key, and can approve a whole list in one transaction with `setProvidersAllowed(agent, providers, true)`. For your commission, the buyer approves your address and the most you may charge with `setMarketplaceAllowed(agent, marketplace, maxCommissionBps)`.
 
 **Limitation:** each provider is still listed by address. An open marketplace whose providers change daily would need the buyer to update the list. If that's you, tell us.
 
@@ -68,7 +68,7 @@ The buyer approves providers for your agent key, and in the next version can app
 
 Add an `agentsettle-escrow` option next to x402's instant `exact` payment on the same endpoint. Coinbase's x402 client skips the escrow option unless the buyer asks for it, so nothing changes for existing buyers. See [X402.md](X402.md).
 
-## Job options *(next version)*
+## Job options
 
 `createJobWithOptions` and `createJobAsAgentWithOptions` take one more argument than the plain functions. In the SDK, pass only what you want to change:
 
@@ -99,7 +99,7 @@ On a $100 job with a 10% commission, the provider receives $89, you receive $10,
 | Fund | `createJob` / `createJobAsAgent` (and `…WithOptions`) | The buyer / the buyer's agent key, within its policy |
 | Deliver | `deliver(id, evidenceHash)` | The provider |
 | Approve | `approve(id)` | The buyer or its agent |
-| Dispute | `dispute(id)` | The buyer side, until the review period ends; the provider, once it has delivered (on the current testnet contract, at any time) |
+| Dispute | `dispute(id)` | The buyer side, until the review period ends; the provider, once it has delivered |
 | Rule | `resolve(id, providerShareBps)` | The arbiter named on the job |
 | Release after silence | `releaseAfterReview(id)` | Anyone, once the review period has ended (never on jobs that require approval). Your backend can run this for providers. |
 | Refund a missed deadline | `refundExpired(id)` | The buyer or its agent |
@@ -114,9 +114,9 @@ Your dispute team can be the arbiter on your platform's jobs, using a dedicated 
 
 ## Fees
 
-AgentSettle takes **1% of what's paid to the provider**. Nothing is charged on refunds. (The contract live on Base Sepolia today, v5, was deployed at 0.5%; the next deployment uses 1%.)
+AgentSettle takes **1% of what's paid to the provider**. Nothing is charged on refunds.
 
-**Your commission is separate and yours to set.** In the next version the contract pays it to you directly (see Job options). On the current testnet contract, charge it outside the contract.
+**Your commission is separate and yours to set.** The contract pays it to you directly (see Job options).
 
 ## What's not there yet
 

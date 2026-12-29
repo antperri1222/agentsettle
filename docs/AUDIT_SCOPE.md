@@ -12,7 +12,7 @@ AgentSettle is conditional USDC escrow for AI agents on Base. A buyer, or an age
 
 A job can also carry optional terms, fixed at funding: a marketplace commission, explicit approval only (no release on silence), and a different outcome if the arbiter never rules.
 
-Jobs can be split into up to 10 milestones. The contract is live on Base Sepolia (v5, [`0x2Af7A0a9…b4931228`](https://sepolia.basescan.org/address/0x2Af7A0a94fB90516f91B2c7614Fe62d1b4931228)) and has never held real funds.
+Jobs can be split into up to 10 milestones. The contract is live on Base Sepolia (v7, [`0xbf22a0FD…c2b56Eb2`](https://sepolia.basescan.org/address/0xbf22a0FD4Ae74B2A25D468217F47eb9Ac2b56Eb2)) and has never held real funds.
 
 ## Scope
 
@@ -23,7 +23,7 @@ Jobs can be split into up to 10 milestones. The contract is live on Base Sepolia
 | OpenZeppelin v5: `SafeERC20`, `ReentrancyGuard`, `IERC20` | — | — | No (unmodified library code) |
 
 - **Repository:** https://github.com/antperri1222/agentsettle (public, Apache-2.0)
-- **Commit:** the audit will run on a frozen commit, agreed before the start date. The current head is shown on the repository's main branch; this brief describes v7, which adds per-job options (marketplace commission, explicit approval, timeout outcome) and batch provider approval. v5 is what is deployed on Base Sepolia.
+- **Commit:** the audit will run on a frozen commit, agreed before the start date. The current head is shown on the repository's main branch; this brief describes v7, which adds per-job options (marketplace commission, explicit approval, timeout outcome) and batch provider approval. v7 has been on Base Sepolia since December 28, 2026.
 - **Compiler:** Solidity 0.8.24, optimizer on, 200 runs. Built with Foundry.
 - **Target chain:** Base mainnet, using native USDC only (6 decimals, no fee-on-transfer; the contract rejects fee-on-transfer tokens).
 - **Out of scope:** the TypeScript SDK, MCP server, relay, indexer, x402 middleware, and website. These don't hold funds, but the contract's trust boundary assumes they can be compromised.
