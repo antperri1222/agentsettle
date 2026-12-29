@@ -42,6 +42,7 @@ The service binds only to `127.0.0.1` and stores state in memory. Restarting the
 - `test/`: SDK unit tests and Anvil end-to-end tests.
 - `docs/AUDIT_SCOPE.md`: the brief for security firms quoting an audit.
 - `docs/PLATFORMS.md`: integrating AgentSettle into a marketplace, bounty platform or paid API.
+- `docs/EMERGENCY_PLAN.md`: what happens if something goes wrong, and what must be ready before mainnet.
 - `docs/RUNBOOK.md`: test commands, local demo, Base Sepolia procedure, gas measurements.
 - `docs/PRD.md`: product requirements, launch scope, acceptance criteria.
 - `docs/ARCHITECTURE.md`: technical and economic architecture.

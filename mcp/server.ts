@@ -21,6 +21,8 @@ import { agentEscrowAbi } from '../sdk/artifacts.ts';
 import { AgentSettleClient, AgentSettleError, TxPendingError, type Job, type TxReceipt } from '../sdk/client.ts';
 import { keystorePath, loadKeystoreWithPasswordFile } from '../sdk/keystore.ts';
 import { RelayClient } from '../sdk/relay.ts';
+import { EscrowIndexer } from '../sdk/indexer.ts';
+import { ReceiptError, buildReceipt, txHashesFromRelay } from '../sdk/receipt.ts';
 import { devAccount, localChain } from '../sdk/local.ts';
 import { explorerAddress, explorerTx, getNetwork } from '../sdk/networks.ts';
 import { canonicalTerms, clientRefFromKey, formatUsdcUnits, hashEvidence, hashTerms, parseUsdcUnits, type TaskTermsV1 } from '../sdk/terms.ts';
@@ -51,6 +53,7 @@ let chain: Chain;
 let rpcUrl: string;
 let escrowAddress: Address;
 let expectedToken: Address | undefined;
+let localDeployBlock: bigint | null = null; // Anvil only: receipts can scan a short local chain without a relay
 let owner: Address | undefined; // buyer side: whose USDC the agent spends under the on-chain policy
 let account: Account;
 let localArbiter: Address | undefined; // anvil: the dev arbiter role from local.json
@@ -63,6 +66,7 @@ if (network.name === 'anvil') {
   chain = localChain(rpcUrl);
   escrowAddress = getAddress(d.escrow);
   expectedToken = getAddress(d.token);
+  localDeployBlock = BigInt(d.deployBlock);
   owner = getAddress(d.roles.owner);
   localArbiter = d.roles.arbiter ? getAddress(d.roles.arbiter) : undefined;
   account = devAccount(role === 'buyer' ? 'buyerAgent' : 'providerAgent'); // public Anvil dev keys, refused elsewhere
@@ -553,6 +557,25 @@ server.registerTool('agentsettle_get_job', {
   try { return ok(await jobView(await loadJob(job_id))); } catch (e) { return fail(e); }
 });
 
+server.registerTool('agentsettle_get_receipt', {
+  title: 'Get a settlement receipt',
+  description: 'Returns a machine-readable receipt for a job: when it was funded, every release, commission, fee, refund and ruling with its transaction, and totals per party. Each amount is read from the chain and matched to the actual USDC transfer, so anyone can check the receipt independently. Use it for bookkeeping or to show either side what was paid. A finished job\'s receipt never changes.',
+  inputSchema: { job_id: jobId },
+  annotations: READ,
+}, async ({ job_id }) => {
+  try {
+    await loadJob(job_id);
+    let hashes: Hex[];
+    if (relay) hashes = await txHashesFromRelay(relay.url, escrowAddress, BigInt(job_id));
+    else if (localDeployBlock !== null) {
+      const idx = new EscrowIndexer(publicClient, network, escrowAddress, localDeployBlock);
+      await idx.sync();
+      hashes = (idx.jobs().find((j) => j.id === String(job_id))?.events ?? []).map((e) => e.txHash);
+    } else throw new AgentSettleError('ReceiptUnavailable', 'Receipts need a relay to find the job\'s transactions. Set AGENTSETTLE_RELAY_URL.');
+    return ok({ ...(await buildReceipt({ publicClient, network, escrow: escrowAddress, token: expectedToken }, BigInt(job_id), hashes)) });
+  } catch (e) { return fail(e instanceof ReceiptError ? new AgentSettleError('ReceiptUnavailable', e.message) : e); }
+});
+
 server.registerTool('agentsettle_tx_status', {
   title: 'Check a transaction',
   description: 'Reports whether a transaction this agent sent is pending, confirmed, reverted or not found (dropped). For a job creation it also returns the new job id. Use this when a write tool reported "pending" instead of retrying.',
@@ -709,6 +732,7 @@ if (role === 'buyer') {
         ...(stages ? { milestones: stages } : {}),
       };
       const termsHash = hashTerms(terms);
+      await relay?.assertNewJobsOpen();
       await storeBlob('terms', termsHash, canonicalTerms(terms)); // before funding: the provider must be able to read them
       const res = await client.createJob({ owner, provider, arbiter, amount, deadline, termsHash, idempotencyKey: key, milestones: stages?.map((m) => BigInt(m.amountUnits)), options });
       // A provider wallet without ETH cannot deliver; say so now rather than when it tries.

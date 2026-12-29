@@ -435,7 +435,7 @@ export class AgentSettleClient {
     const explorerUrl = explorerTx(this.network, hash);
     const r = await this.publicClient.getTransactionReceipt({ hash }).catch(() => null);
     if (r) {
-      const head = await this.publicClient.getBlockNumber();
+      const head = await this.publicClient.getBlockNumber({ cacheTime: 0 });
       let jobId: bigint | null = null;
       for (const log of r.logs) {
         if (getAddress(log.address) !== this.escrow) continue;
@@ -455,6 +455,8 @@ export class AgentSettleClient {
     if (amount <= 0n) throw new AgentSettleError('InvalidAmount');
     return this.send('approveSpend', this.token, mockUsdcAbi, 'approve', [this.escrow, amount]);
   }
+  /** Sets the escrow's USDC allowance to zero, so it cannot pull anything more from this wallet. Funded jobs are unaffected. */
+  revokeSpend(): Promise<TxReceipt> { return this.send('revokeSpend', this.token, mockUsdcAbi, 'approve', [this.escrow, 0n]); }
 
   /**
    * Fund a job. Idempotent: the clientRef is derived from `idempotencyKey`; if a job already exists for

@@ -137,3 +137,24 @@ test('confirmation threshold is time-based: ~5 s of 200 ms Base blocks', () => {
   assert.equal(NETS['base-sepolia'].confirmations, 25);
   assert.equal(confirmationsFor(0.1, 1000), 1);
 });
+
+test('after a move to a new contract on the same storage, a new job never shows an old job\'s dispute notes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentsettle-relay-move-'));
+  try {
+    for (const dep of [await deployLocal(d.rpcUrl), await deployLocal(d.rpcUrl)]) {
+      const o = await AgentSettleClient.connect({ network: NETWORKS.anvil, publicClient: localPublicClient(d.rpcUrl), escrowAddress: dep.escrow, expectedTokenAddress: dep.token, wallet: await devWallet('owner', d.rpcUrl), dataSuffix: null });
+      await o.approveSpend(1_000_000n);
+      const deadline = (await localPublicClient(d.rpcUrl).getBlock()).timestamp + 86_400n;
+      const { jobId: id } = await o.createJob({ provider: dep.roles.providerAgent, arbiter: dep.roles.arbiter, amount: 1_000_000n, deadline, termsHash: hashEvidence('move'), idempotencyKey: 'relay-move-job' });
+      assert.equal(id, 1n, 'job numbers restart on every contract');
+      await o.dispute(id);
+      const s = createRelay({ network: 'anvil', rpcUrl: d.rpcUrl, escrow: dep.escrow, dataDir: dir });
+      await new Promise<void>((ok) => s.listen(0, '127.0.0.1', ok));
+      try {
+        const c = new RelayClient({ url: `http://127.0.0.1:${(s.address() as { port: number }).port}`, account: devAccount('owner'), chainId: 31337, escrow: dep.escrow });
+        await c.putStatement(id, `note for ${dep.escrow}`);
+        assert.deepEqual((await c.getStatements(id)).map((x) => x.text), [`note for ${dep.escrow}`]);
+      } finally { s.close(); s.closeAllConnections(); }
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

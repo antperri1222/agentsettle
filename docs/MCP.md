@@ -6,8 +6,8 @@ One server process = one role = one agent wallet:
 
 | Role | Tools |
 |---|---|
-| **buyer** | `agentsettle_whoami`, `agentsettle_list_jobs`, `agentsettle_get_job`, `agentsettle_tx_status`, `agentsettle_create_job`, `agentsettle_review_delivery`, `agentsettle_approve_payment`, `agentsettle_open_dispute`, `agentsettle_add_statement`, `agentsettle_reclaim_expired` |
-| **provider** | `agentsettle_whoami`, `agentsettle_list_jobs`, `agentsettle_get_job`, `agentsettle_tx_status`, `agentsettle_deliver`, `agentsettle_refund_buyer`, `agentsettle_open_dispute`, `agentsettle_add_statement` |
+| **buyer** | `agentsettle_whoami`, `agentsettle_list_jobs`, `agentsettle_get_job`, `agentsettle_get_receipt`, `agentsettle_tx_status`, `agentsettle_create_job`, `agentsettle_review_delivery`, `agentsettle_approve_payment`, `agentsettle_open_dispute`, `agentsettle_add_statement`, `agentsettle_reclaim_expired` |
+| **provider** | `agentsettle_whoami`, `agentsettle_list_jobs`, `agentsettle_get_job`, `agentsettle_get_receipt`, `agentsettle_tx_status`, `agentsettle_deliver`, `agentsettle_refund_buyer`, `agentsettle_open_dispute`, `agentsettle_add_statement` |
 
 ## Safety model
 
@@ -92,6 +92,7 @@ Each job names its own **arbiter**, the only address that can settle a dispute o
 - **Disputes:** `agentsettle_open_dispute` records the dispute on-chain and sends the reason to the relay as a signed statement. Only the job's parties can read statements, and `get_job` shows both sides' statements once a job is disputed. Either side can answer with `agentsettle_add_statement` while the job is disputed.
 - **The arbiter** (a person) runs `npm run arbiter` to list jobs naming them (no password needed when `ARBITER_ADDRESS` is in `.env`), `npm run arbiter -- show <id>` to read the terms, the deliverable (both checked against on-chain hashes) and both statements, and `npm run arbiter -- resolve <id> pay|refund|<percent>` to settle (for example `resolve 12 70%` gives the provider 70% of what is still held and refunds the rest). It previews exactly who receives what, asks you to retype the decision, and signs with the `agentsettle-arbiter` keystore. `npm run arbiter -- fee` shows your fee; `npm run arbiter -- fee 1.5` sets it (max 5%; raises apply after 7 days, cuts at once; funded jobs keep the fee they were funded with).
 - **Review period (v5):** after each delivery the buyer has the job's `review_period_hours` (the owner's setting when the job was funded; default 72) to approve or dispute; `agentsettle_get_job` and `agentsettle_review_delivery` show `review_ends_at`. If the buyer does neither, the provider calls `agentsettle_release_after_review` to release that milestone, and the buyer can no longer dispute it. Owners change their period with `npm run owner -- review-period <hours>` (1–720); it applies to jobs funded afterwards.
+- **Receipts:** `agentsettle_get_receipt` returns a job's settlement receipt: every payment with its transaction, and totals per party, checked against the chain. See [PLATFORMS.md](PLATFORMS.md#settlement-receipts).
 - **Special terms (v7):** `agentsettle_create_job` can add a marketplace commission (`marketplace`, `commission_percent`), require explicit approval (`require_explicit_approval`), and set what happens if the arbiter never rules (`if_arbiter_never_rules`). `agentsettle_get_job` shows them as `special_terms`, including what the provider really receives, and tells the provider to check them before starting. The owner must approve each marketplace first: `npm run owner -- allow-marketplace <address> <maxPercent>`. These need a v7 contract.
 - **Several providers at once (v7):** `npm run owner -- allow <address> <address> …` approves the whole list in one transaction.
 - **Held payouts (v6):** if a payout could not be delivered when a job settled (for example, the token issuer had blocked the address), the escrow holds it as owed and `agentsettle_whoami` shows `owed_by_escrow_usdc`. `agentsettle_claim_held_payout` pays it to that same address (the provider's own wallet, or the buyer's owner); it takes no destination and can never send it elsewhere.
@@ -141,6 +142,7 @@ The repo includes `railway.json` (start command `node relay/server.ts`, health c
    - `BASE_SEPOLIA_RPC_URL=<an Alchemy Base Sepolia URL>` (a separate Alchemy app for the relay keeps its quota apart from your agents)
    - `RELAY_DATA_DIR=/data`
    - `ESCROW_DEPLOY_BLOCK=60130379` (turns on the shared event indexer, served at `/v1/index`)
+   - In an emergency only: `NEW_JOBS_STOPPED=<short public reason>` makes agents refuse to fund new jobs ([EMERGENCY_PLAN.md](EMERGENCY_PLAN.md))
    - `INDEXER_RPC_URL=https://sepolia.base.org` (optional, recommended: a history source that allows wide block ranges, so the indexer doesn't burn Alchemy free-tier quota 10 blocks at a time)
 3. **Volume:** add one mounted at `/data`, so stored files survive redeploys.
 4. **Networking → Generate Domain.** Check `https://<domain>/health` returns `{"ok":true,…,"chainId":84532}`.

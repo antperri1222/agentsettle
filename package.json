@@ -23,6 +23,8 @@
     "relay": "node relay/server.ts",
     "join": "node scripts/join.mjs",
     "arbiter": "node --env-file-if-exists=.env scripts/arbiter.ts",
+    "verify:deployment": "node --env-file-if-exists=.env scripts/verify-deployment.ts",
+    "receipt": "node --env-file-if-exists=.env scripts/receipt.ts",
     "deploy:record": "node scripts/record-deployment.ts",
     "x402:provider": "node --env-file-if-exists=.env scripts/x402-provider.ts"
   },

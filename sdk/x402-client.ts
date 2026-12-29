@@ -133,6 +133,7 @@ async function fundAndAuthorize(o: EscrowBuyerOptions, req: PaymentRequirements,
   const { client } = o;
   const { terms, termsHash } = checked;
   if (o.relay) {
+    await o.relay.assertNewJobsOpen();
     const stored = await o.relay.put(canonicalTerms(terms));
     if (stored.toLowerCase() !== termsHash.toLowerCase()) throw new X402Error('RelayMismatch', 'Relay stored the terms under a different hash');
   }

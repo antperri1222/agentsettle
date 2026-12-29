@@ -129,6 +129,7 @@ Rehearsed 2026-11-03 on a local chain impersonating Base Sepolia (chain 84532, s
 A full happy path is about 390k gas after one-time setup. Base L2 fees depend on L1 data cost and current gas price, so measure real ETH cost on Base Sepolia before making any per-job fee assumptions (PRD validation gate).
 
 ## 5. Incident basics (testnet)
-- Agent key compromised: the owner calls `revokePolicy(agent)` and sets the USDC allowance to 0. Open jobs created by that agent can still be approved by the agent, so dispute them from the owner key.
+The full plan is in [EMERGENCY_PLAN.md](EMERGENCY_PLAN.md). In short:
+- Agent key compromised: the owner runs `npm run owner -- stop` (USDC allowance to 0, agent revoked). Open jobs created by that agent can still be approved by the agent, so dispute them from the owner key.
 - Arbiter key compromised (v2): run `npm run owner -- disallow-arbiter <addr>` so the agent stops naming it; jobs that already name it stay with it, so dispute or settle them promptly. No redeploy needed.
 - RPC outage: the dashboard shows the last known state with a stale banner. Nothing is signed server-side.

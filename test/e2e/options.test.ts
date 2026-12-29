@@ -12,7 +12,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { getAddress, type Address, type Hex } from 'viem';
 import { agentEscrowAbi } from '../../sdk/artifacts.ts';
 import { AgentSettleClient, DEFAULT_JOB_OPTIONS, type JobOptions } from '../../sdk/client.ts';
+import { createRelay } from '../../relay/server.ts';
 import { EscrowIndexer } from '../../sdk/indexer.ts';
+import { buildReceipt } from '../../sdk/receipt.ts';
 import { deployLocal, devAccount, devWallet, localPublicClient, startAnvil, type LocalDeployment, type LocalRole } from '../../sdk/local.ts';
 import { NETWORKS } from '../../sdk/networks.ts';
 import { hashEvidence, hashTerms, parseUsdcUnits } from '../../sdk/terms.ts';
@@ -35,11 +37,11 @@ const pub = () => localPublicClient(d.rpcUrl);
 const now = async () => (await pub().getBlock()).timestamp;
 
 const connectTo = async (role: LocalRole, escrow: Address) => AgentSettleClient.connect({ network: NETWORKS.anvil, publicClient: pub(), escrowAddress: escrow, expectedTokenAddress: d.token, wallet: await devWallet(role, d.rpcUrl), dataSuffix: null });
-async function mcp(role: 'buyer' | 'provider') {
+async function mcp(role: 'buyer' | 'provider', extraEnv: Record<string, string> = {}) {
   const c = new Client({ name: `test-${role}`, version: '1.0.0' });
   await c.connect(new StdioClientTransport({
     command: process.execPath, args: [join(REPO, 'mcp/server.ts')], stderr: 'ignore',
-    env: { ...(process.env as Record<string, string>), AGENTSETTLE_ROLE: role, AGENTSETTLE_NETWORK: 'anvil', AGENTSETTLE_LOCAL_FILE: join(tmp, 'local.json'), AGENTSETTLE_DATA_DIR: join(tmp, 'shared') },
+    env: { ...(process.env as Record<string, string>), AGENTSETTLE_ROLE: role, AGENTSETTLE_NETWORK: 'anvil', AGENTSETTLE_LOCAL_FILE: join(tmp, 'local.json'), AGENTSETTLE_DATA_DIR: join(tmp, 'shared'), ...extraEnv },
   }));
   return c;
 }
@@ -114,6 +116,9 @@ test('MCP: a marketplace job shows the provider its real payout, and the commiss
   assert.equal(paid.data.provider_received_usdc, '1.78');
   assert.equal(paid.data.marketplace_commission_usdc, '0.2');
   assert.equal(await owner.tokenBalance(MARKET), U('0.2'));
+  const receipt = await call(providerMcp, 'agentsettle_get_receipt', { job_id: id });
+  assert.equal(receipt.isError, false, JSON.stringify(receipt.data));
+  assert.deepEqual([receipt.data.totals.providerNet, receipt.data.totals.marketplaceCommission, receipt.data.totals.protocolFee], ['1.78', '0.2', '0.02']);
 });
 
 test('MCP: a standard job shows no special terms', async () => {
@@ -249,4 +254,47 @@ test('compatibility: the current client still runs a full job on the v5 contract
   assert.deepEqual(await o.quoteRelease(j, j.amount), { providerPayout: U('0.995'), protocolFee: U('0.005'), commission: 0n });
   await o.approve(jobId);
   assert.equal((await o.getJob(jobId)).status, 'Paid');
+  const idx = new EscrowIndexer(pub(), NETWORKS.anvil, v5, BigInt(d.deployBlock));
+  await idx.sync();
+  const receipt = await buildReceipt({ publicClient: pub(), network: NETWORKS.anvil, escrow: v5, token: d.token }, jobId, idx.jobs()[0].events.map((e) => e.txHash));
+  assert.deepEqual([receipt.totals.providerNet, receipt.totals.protocolFee, receipt.commissionPercent], ['0.995', '0.005', '0'], 'receipts work for v5 jobs too');
+});
+
+test('emergency: the stop switch blocks new jobs in the tools while open jobs can still finish; owner stop cuts the budget', async () => {
+  const start = async (port: number, newJobsStopped?: string) => {
+    const s = createRelay({ network: 'anvil', rpcUrl: d.rpcUrl, escrow: d.escrow, dataDir: join(tmp, 'relay'), uploadsPerMinute: 1000, newJobsStopped, index: { deployBlock: BigInt(d.deployBlock), pollMs: 100 } });
+    await new Promise<void>((ok) => s.listen(port, '127.0.0.1', ok));
+    return { s, port: (s.address() as { port: number }).port };
+  };
+  const stop = (s: Server) => new Promise<void>((ok) => { s.close(() => ok()); s.closeAllConnections(); });
+  await owner.approveSpend(U('20'));
+  let r = await start(0);
+  const b = await mcp('buyer', { AGENTSETTLE_RELAY_URL: `http://127.0.0.1:${r.port}` });
+  try {
+    const job = (key: string) => ({ provider: d.roles.providerAgent, amount_usdc: '1', description: 'Open during an incident', acceptance_criteria: ['Done'], idempotency_key: key });
+    const c = await call(b, 'agentsettle_create_job', job('incident-0001'));
+    assert.equal(c.isError, false, JSON.stringify(c.data));
+    const id = Number(c.data.job_id);
+    await stop(r.s);
+    r = await start(r.port, 'A security problem is being fixed.');
+    const before = await owner.tokenBalance(d.roles.owner);
+    const refused = await call(b, 'agentsettle_create_job', job('incident-0002'));
+    assert.equal(refused.isError, true);
+    assert.match(JSON.stringify(refused.data), /New jobs are stopped: A security problem is being fixed.*Nothing was paid/);
+    assert.equal(await owner.tokenBalance(d.roles.owner), before);
+    assert.equal((await call(b, 'agentsettle_create_job', job('incident-0001'))).data.idempotent_retry, true, 'a retry still finds the existing job');
+
+    await provider.deliver(BigInt(id), hashEvidence('during the incident'));
+    assert.equal((await call(b, 'agentsettle_approve_payment', { job_id: id, confirm_amount_usdc: '1' })).isError, false, 'open jobs still settle');
+    let receipt: any;
+    for (let i = 0; i < 50; i++) { receipt = await call(b, 'agentsettle_get_receipt', { job_id: id }); if (!receipt.isError) break; await new Promise((ok) => setTimeout(ok, 100)); }
+    assert.equal(receipt.isError, false, JSON.stringify(receipt.data));
+    assert.deepEqual([receipt.data.final, receipt.data.totals.providerNet], [true, '0.99']);
+  } finally { await b.close(); await stop(r.s); }
+
+  const out = await ownerCli('stop');
+  assert.equal(out.code, 0, out.out);
+  assert.equal(await owner.allowance(d.roles.owner), 0n);
+  const after = await call(buyerMcp, 'agentsettle_create_job', { provider: d.roles.providerAgent, amount_usdc: '1', description: 'After the owner stopped', acceptance_criteria: ['Done'] });
+  assert.equal(after.isError, true);
 });

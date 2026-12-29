@@ -32,6 +32,8 @@ export interface RelayOptions {
   dataDir: string;
   /** Uploads allowed per signer per minute. */
   uploadsPerMinute?: number;
+  /** Emergency switch: a short public reason. AgentSettle tools then refuse to fund new jobs; everything else keeps working. */
+  newJobsStopped?: string;
   /**
    * Run the shared event indexer (served at GET /v1/index) so dashboards don't each rescan chain history.
    * Base makes ~5 blocks/s; use an RPC that allows wide eth_getLogs ranges (the indexer steps down if refused).
@@ -40,6 +42,7 @@ export interface RelayOptions {
 }
 
 export function createRelay(opts: RelayOptions) {
+  const stoppedReason = opts.newJobsStopped?.trim() || null;
   const network = getNetwork(opts.network);
   const chain: Chain = network.name === 'anvil' ? localChain(opts.rpcUrl) : baseSepolia;
   const pub = createPublicClient({ chain, transport: http(opts.rpcUrl) }) as PublicClient;
@@ -132,7 +135,7 @@ export function createRelay(opts: RelayOptions) {
       }
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        return send(res, 200, { ok: true, network: network.name, chainId: network.chainId, escrow, indexing: indexer ? indexer.status() : null });
+        return send(res, 200, { ok: true, network: network.name, chainId: network.chainId, escrow, newJobsStopped: stoppedReason, indexing: indexer ? indexer.status() : null });
       }
 
       // Public: everything here is derived from public chain events (no terms or deliverables).
@@ -164,7 +167,7 @@ export function createRelay(opts: RelayOptions) {
       const st = url.pathname.match(/^\/v1\/jobs\/(\d{1,20})\/statements$/);
       if (st && (req.method === 'POST' || req.method === 'GET')) {
         const jobId = BigInt(st[1]);
-        const dir = join(opts.dataDir, 'statements', String(jobId));
+        const dir = join(opts.dataDir, 'statements', escrow.toLowerCase(), String(jobId)); // job numbers restart on every contract
         const body = req.method === 'POST' ? await readBody(req) : Buffer.alloc(0);
         if (body.length > MAX_STATEMENT_BYTES) return send(res, 413, { error: `Statement exceeds ${MAX_STATEMENT_BYTES} bytes` });
         const signer = req.method === 'POST'
@@ -255,7 +258,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     ? { deployBlock: BigInt(deployBlock), rpcUrl: process.env.INDEXER_RPC_URL || undefined, requestsPerSecond: Number(process.env.INDEXER_RPS || (name === 'anvil' ? 0 : 5)) }
     : undefined;
   if (!index) log('indexing disabled: set ESCROW_DEPLOY_BLOCK to serve /v1/index');
-  createRelay({ network: name, rpcUrl, escrow: escrow as Address, dataDir, index }).listen(port, host, () => {
+  const newJobsStopped = process.env.NEW_JOBS_STOPPED;
+  if (newJobsStopped?.trim()) log(`NEW JOBS ARE STOPPED: ${newJobsStopped}`);
+  createRelay({ network: name, rpcUrl, escrow: escrow as Address, dataDir, index, newJobsStopped }).listen(port, host, () => {
     log(`listening on http://${host}:${port} · ${getNetwork(name).label} · escrow ${escrow} · data ${dataDir}${index ? ` · indexing from block ${index.deployBlock}${index.rpcUrl ? ' via INDEXER_RPC_URL' : ''}` : ''}`);
   });
 }

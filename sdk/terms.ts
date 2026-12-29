@@ -26,7 +26,8 @@ export interface TaskTermsV1 {
   x402?: { method: string; path: string; requestHash: string };
 }
 
-function canonical(value: unknown): string {
+/** Deterministic JSON: keys sorted recursively, no whitespace, strings NFC-normalised, safe integers only. */
+export function canonical(value: unknown): string {
   if (value === null || typeof value === 'boolean') return JSON.stringify(value);
   if (typeof value === 'number') {
     if (!Number.isSafeInteger(value)) throw new Error('Terms may only contain safe integers; use strings for amounts');

@@ -54,6 +54,17 @@ export class RelayClient {
     return this.account.signMessage({ message });
   }
 
+  /**
+   * Throws if the relay's operator has stopped new jobs (an emergency switch, see docs/EMERGENCY_PLAN.md). Call it right
+   * before funding. It only guards funding through these tools: nobody can stop the contract, and open jobs carry on.
+   */
+  async assertNewJobsOpen(): Promise<void> {
+    const res = await this.request(`${this.url}/health`, { signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) throw new RelayError(res.status, `The relay could not confirm that new jobs are open (${res.status}). Nothing was paid.`);
+    const h = await res.json() as { newJobsStopped?: string | null };
+    if (h.newJobsStopped) throw new RelayError(503, `New jobs are stopped: ${String(h.newJobsStopped).slice(0, 300)} Nothing was paid. Jobs already funded can still be delivered, approved, disputed and refunded.`);
+  }
+
   /** Uploads content and returns its keccak256 hash (which is what goes on-chain). Idempotent. */
   async put(content: string): Promise<Hex> {
     const bytes = toBytes(content);

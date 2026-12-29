@@ -108,6 +108,28 @@ On a $100 job with a 10% commission, the provider receives $89, you receive $10,
 
 **Tracking jobs.** Use your order ID as the job's `clientRef`. It's unique per buyer, so a retried request can never fund the same order twice, and `jobIdByRef(buyer, clientRef)` maps your order back to the job. Listen for `JobCreated`, `EvidenceSubmitted`, `PaymentReleased`, `MilestoneReleased`, `DisputeOpened`, `DisputeResolved`, `ReleasedAfterReview`, `JobRefunded`, `PaymentDeferred`, `JobOptionsSet`, and `CommissionPaid`. `sdk/indexer.ts` in this repo already follows all of them.
 
+## Settlement receipts
+
+Every job has a machine-readable receipt (`agentsettle.receipt.v1`): what was funded, each release, commission, fee, refund and ruling with its transaction, and totals per party. Use it for your books, or give it to either side.
+
+```bash
+npm run receipt -- 42                     # JSON
+npm run receipt -- 42 --out job-42.csv    # one row per payment, for a spreadsheet
+npm run receipt -- verify job-42.json     # check a receipt someone gave you
+```
+
+In code, use `buildReceipt` and `verifyReceipt` from `sdk/receipt.ts`; agents have `agentsettle_get_receipt`. It works for contract version 5 and later.
+
+- **Nobody has to be trusted.** The receipt is rebuilt from the chain, and every payment must match a real USDC transfer. If a transaction is missing or anything doesn't add up, you get an error instead of a receipt.
+- **A finished job's receipt never changes.** It has `"final": true` and a `receiptHash` you can store.
+- **`clientRef` links it to your order.** It is the hash of the idempotency key you funded with.
+- **Held payouts are marked.** If USDC's issuer blocked an address, its payment shows `"deferred": true`: owed, not received. The receipt doesn't show whether it was collected later.
+- **Check receipts with `verify`, not by the hash.** The hash alone proves nothing, and a receipt from a look-alike contract is refused.
+
+## If something goes wrong
+
+There is no admin key, so nobody can pause the contract or touch your customers' funds, including us. [EMERGENCY_PLAN.md](EMERGENCY_PLAN.md) says what happens instead: how new jobs are stopped, how open ones are settled, and how we move to a fixed contract.
+
 ## Being the arbiter
 
 Your dispute team can be the arbiter on your platform's jobs, using a dedicated address. The contract requires the arbiter to be a third party: it can't be the buyer, the provider, or the buyer's agent key. An arbiter can publish a fee of up to 5%, taken only when it actually rules. Fee increases take 7 days to apply, so a job is never charged more than the fee it was funded under. A buyer who uses your agent key can still limit which arbiters it may name.

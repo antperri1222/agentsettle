@@ -235,7 +235,7 @@ export class EscrowIndexer {
   }
 
   async poll(): Promise<void> {
-    const head = await this.publicClient.getBlockNumber();
+    const head = await this.publicClient.getBlockNumber({ cacheTime: 0 });
     this.head = head;
     const safe = head - BigInt(this.network.confirmations - 1); // block with exactly `confirmations` confs
     const from = this.committedThrough + 1n;

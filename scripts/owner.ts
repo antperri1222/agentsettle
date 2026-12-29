@@ -10,6 +10,7 @@
 //   npm run owner -- allow-arbiter <arbiterAddress>      let the agent name this arbiter on its jobs (v2 contracts)
 //   npm run owner -- disallow-arbiter <arbiterAddress>
 //   npm run owner -- revoke                              stop the agent from funding new jobs immediately
+//   npm run owner -- stop                                emergency: revoke the agent AND set the USDC allowance to zero
 //   npm run owner -- setup <usdc> <perJob> <daily> <days>   one unlock: allowance, policy, own provider agent, default arbiter
 //   npm run owner -- onboard <providerAddress> [eth]     allowlist a new provider and top up its gas (default 0.0001 ETH)
 //   npm run owner -- review-period <hours>               how long you have to review deliveries on new jobs (v5; 1–720, default 72)
@@ -135,6 +136,14 @@ try {
       break;
     }
     case 'revoke': show(await (await signer()).revokePolicy(agent)); await status(); break;
+    case 'stop': {
+      // Allowance first: it is what lets the contract take USDC from this wallet at all.
+      const c = await signer();
+      show(await c.revokeSpend()); console.log('✓ allowance is zero: the contract can take no more USDC from this wallet');
+      show(await c.revokePolicy(agent)); console.log('✓ the agent can fund no new jobs');
+      console.log('Jobs already funded are not affected; settle or refund each one (docs/EMERGENCY_PLAN.md). To start again: npm run owner -- setup …');
+      await status(); break;
+    }
     case 'allow-arbiter': show(await (await signer()).setArbiterAllowed(agent, addr(args[0]), true)); await status(); break;
     case 'disallow-arbiter': show(await (await signer()).setArbiterAllowed(agent, addr(args[0]), false)); await status(); break;
     case 'setup': {
@@ -160,7 +169,7 @@ try {
       await status(); break;
     }
     default:
-      console.log('Usage: npm run owner -- status | approve <usdc> | policy <perJob> <daily> <days> | allow <addr> [more…] | disallow <addr> [more…] | allow-marketplace <addr> <maxPercent> | disallow-marketplace <addr> | allow-arbiter <addr> | disallow-arbiter <addr> | revoke | setup <usdc> <perJob> <daily> <days> | onboard <addr> [eth] | review-period <hours>');
+      console.log('Usage: npm run owner -- status | approve <usdc> | policy <perJob> <daily> <days> | allow <addr> [more…] | disallow <addr> [more…] | allow-marketplace <addr> <maxPercent> | disallow-marketplace <addr> | allow-arbiter <addr> | disallow-arbiter <addr> | revoke | stop | setup <usdc> <perJob> <daily> <days> | onboard <addr> [eth] | review-period <hours>');
       process.exitCode = cmd ? 1 : 0;
   }
 } catch (e) {
