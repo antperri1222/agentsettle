@@ -1,8 +1,8 @@
 {
   "network": "base-sepolia",
   "chainId": 84532,
-  "escrow": "0xbf22a0FD4Ae74B2A25D468217F47eb9Ac2b56Eb2",
-  "deployBlock": 77862820,
+  "escrow": "0x5CB0d95D33033b72f3530D6A0bB03aB0b90B00A1",
+  "deployBlock": 79235716,
   "usdc": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
   "relayUrl": "https://agentsettle-production.up.railway.app",
   "hiringBuyer": {
@@ -35,9 +35,14 @@
       "escrow": "0x2Af7A0a94fB90516f91B2c7614Fe62d1b4931228",
       "deployBlock": 71853324,
       "version": 5
+    },
+    {
+      "escrow": "0xbf22a0FD4Ae74B2A25D468217F47eb9Ac2b56Eb2",
+      "deployBlock": 77862820,
+      "version": 7
     }
   ],
-  "version": 7,
+  "version": 8,
   "arbiters": [
     {
       "address": "0xdd80387213FE784233A8e986644bd19b71024a8a",
