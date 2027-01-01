@@ -34,6 +34,9 @@ try {
   const read = <T>(functionName: string) => pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName } as any) as Promise<T>;
   const [usdc, treasury, feeBps] = await Promise.all([read<Address>('usdc'), read<Address>('treasury'), read<number>('feeBps')])
     .catch(() => { throw new Error(`The contract at ${escrow} is not an AgentSettle escrow`); });
+  const version = Number(await read<number>('VERSION').catch(() => 0));
+  const ours = Number(/VERSION = (\d+);/.exec(readFileSync(join(REPO, 'contracts/src/AgentEscrow.sol'), 'utf8'))?.[1]);
+  if (version !== ours) throw new Error(`The contract at ${escrow} is version ${version}, and this repository is at version ${ours}. To check it, first check out the commit it was deployed from.`);
   const { data: expected } = await pub.call({ data: encodeDeployData({ abi: agentEscrowAbi, bytecode: agentEscrowBytecode, args: [usdc, treasury, feeBps] }) });
   if (!expected || keccak256(expected) !== keccak256(code)) throw new Error(`The contract at ${escrow} is NOT the one in this repository at this commit`);
   const wantUsdc = local ? d.token : network.usdcAddress;

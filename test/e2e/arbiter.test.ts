@@ -118,7 +118,7 @@ test('deploy:record verifies the new escrow on-chain and updates .env and the de
     p.on('close', (code) => resolve({ code, out: o }));
   });
   assert.equal(out.code, 0, out.out);
-  assert.match(out.out, /VERSION 7/);
+  assert.match(out.out, /VERSION 8/);
   const { readFileSync } = await import('node:fs');
   const env = readFileSync(envFile, 'utf8');
   assert.match(env, new RegExp(`^ESCROW_ADDRESS=${getAddress(d.escrow)}$`, 'm'));
@@ -129,7 +129,7 @@ test('deploy:record verifies the new escrow on-chain and updates .env and the de
   assert.match(env, /^BASE_BUILDER_CODE=bc_test123$/m, 'builder code copied from the deployment file');
   const dep = JSON.parse(readFileSync(depFile, 'utf8'));
   assert.equal(dep.escrow, getAddress(d.escrow));
-  assert.equal(dep.version, 7);
+  assert.equal(dep.version, 8);
   assert.equal(dep.previous[0].escrow, '0x000000000000000000000000000000000000dEaD');
   assert.equal(dep.arbiters[0].address, d.roles.arbiter);
   assert.match(dep.arbiters[0].label, /not independent of Anthony's jobs/);
@@ -171,7 +171,7 @@ test('v4: the arbiter publishes a fee, rules a 70/30 split with a preview, and e
 
   const before = { p: await arb.tokenBalance(d.roles.providerAgent), b: await arb.tokenBalance(d.roles.owner), a: await arb.tokenBalance(d.roles.arbiter) };
   const preview = await arbiterCli(['resolve', String(id), '70%']);
-  assert.match(preview.out, /70% of the 1 USDC still held goes to the provider/);
+  assert.match(preview.out, /70% of the 1 USDC in dispute goes to the provider/);
   assert.match(preview.out, /receives 0\.67914 USDC \(after the 0\.00686 USDC protocol fee\)/);
   assert.match(preview.out, /gets back 0\.294 USDC/);
   assert.match(preview.out, /your arbiter fee: 0\.02 USDC \(2%\)/);

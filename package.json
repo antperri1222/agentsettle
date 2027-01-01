@@ -22,6 +22,7 @@
     "mcp:install-desktop": "node --env-file-if-exists=.env scripts/install-claude-desktop.mjs",
     "relay": "node relay/server.ts",
     "join": "node scripts/join.mjs",
+    "approver": "node --env-file-if-exists=.env scripts/approver.ts",
     "arbiter": "node --env-file-if-exists=.env scripts/arbiter.ts",
     "verify:deployment": "node --env-file-if-exists=.env scripts/verify-deployment.ts",
     "receipt": "node --env-file-if-exists=.env scripts/receipt.ts",

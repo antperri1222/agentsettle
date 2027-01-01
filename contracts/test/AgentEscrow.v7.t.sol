@@ -25,7 +25,8 @@ contract AgentEscrowV7Test is Test {
         uint16 commissionBps,
         bool requireApproval,
         uint32 arbiterTimeout,
-        uint16 timeoutProviderShareBps
+        uint16 timeoutProviderShareBps,
+        address approver
     );
     event CommissionPaid(uint256 indexed id, address indexed marketplace, uint256 amount);
     event ProviderAllowlistSet(address indexed owner, address indexed agent, address indexed provider, bool allowed);
@@ -43,7 +44,7 @@ contract AgentEscrowV7Test is Test {
     }
 
     function _opts() internal view returns (AgentEscrow.JobOptions memory) {
-        return AgentEscrow.JobOptions(market, 1000, false, 30 days, 5000); // 10% commission, otherwise the defaults
+        return AgentEscrow.JobOptions(market, 1000, false, 30 days, 5000, address(0)); // 10% commission, otherwise the defaults
     }
 
     function _ms(uint256 a, uint256 b) internal pure returns (uint256[] memory r) {
@@ -116,9 +117,9 @@ contract AgentEscrowV7Test is Test {
         uint256 id = _create(_ms(100e6, 0), _opts());
         uint256 before = token.balanceOf(buyer);
         _dispute(id, buyer);
-        (uint256 p, uint256 f, uint256 c, uint256 r, uint256 a) = escrow.quoteJobRuling(id, 7000);
+        (uint256 p, uint256 f, uint256 c, uint256 r, uint256 a) = escrow.quoteJobRuling(id, 7000, true);
         vm.prank(arbiter);
-        escrow.resolve(id, 7000);
+        escrow.resolve(id, 7000, true);
         // 2 to the arbiter; of 98, 70% is 68.6 gross: 0.686 fee, 6.86 commission, 61.054 to the provider; 29.4 back.
         assertEq(token.balanceOf(arbiter), 2e6);
         assertEq(token.balanceOf(market), 6.86e6);
@@ -132,7 +133,7 @@ contract AgentEscrowV7Test is Test {
         uint256 id = _create(_ms(100e6, 0), _opts());
         _dispute(id, buyer);
         vm.prank(arbiter);
-        escrow.resolve(id, 0);
+        escrow.resolve(id, 0, true);
         assertEq(token.balanceOf(market), 0);
         assertEq(_status(id), uint8(AgentEscrow.Status.Refunded));
     }
@@ -162,7 +163,7 @@ contract AgentEscrowV7Test is Test {
         _deliver(id);
         _dispute(id, provider);
         vm.prank(arbiter);
-        escrow.resolve(id, share);
+        escrow.resolve(id, share, true);
         uint256 back = token.balanceOf(buyer) + amount - before;
         uint256 rest = amount - token.balanceOf(arbiter);
         uint256 gross = (rest * share) / 10_000;
@@ -267,7 +268,7 @@ contract AgentEscrowV7Test is Test {
         _dispute(id, buyer);
         vm.warp(block.timestamp + 40 days);
         vm.prank(arbiter);
-        escrow.resolve(id, 10_000);
+        escrow.resolve(id, 10_000, true);
         assertEq(_status(id), uint8(AgentEscrow.Status.Paid));
     }
 
@@ -320,9 +321,9 @@ contract AgentEscrowV7Test is Test {
     // ───────────── options: storage, defaults, validation ─────────────
 
     function testOptionsAreStoredAndEmitted() public {
-        AgentEscrow.JobOptions memory o = AgentEscrow.JobOptions(market, 1500, true, 10 days, 0);
+        AgentEscrow.JobOptions memory o = AgentEscrow.JobOptions(market, 1500, true, 10 days, 0, address(0));
         vm.expectEmit(true, true, false, true, address(escrow));
-        emit JobOptionsSet(1, market, 1500, true, 10 days, 0);
+        emit JobOptionsSet(1, market, 1500, true, 10 days, 0, address(0));
         uint256 id = _create(_ms(5e6, 0), o);
         assertEq(abi.encode(escrow.getJobOptions(id)), abi.encode(o));
     }
@@ -333,7 +334,7 @@ contract AgentEscrowV7Test is Test {
             escrow.createJob(provider, arbiter, _ms(100e6, 0), uint64(block.timestamp + 1 days), TERMS, bytes32("plain"));
         assertEq(
             abi.encode(escrow.getJobOptions(id)),
-            abi.encode(AgentEscrow.JobOptions(address(0), 0, false, 30 days, 5000))
+            abi.encode(AgentEscrow.JobOptions(address(0), 0, false, 30 days, 5000, address(0)))
         );
         _deliver(id);
         vm.prank(buyer);
@@ -422,12 +423,12 @@ contract AgentEscrowV7Test is Test {
 
     function testAgentCanUseOtherOptionsWithoutAMarketplace() public {
         _policy();
-        uint256 id = _agentCreate(AgentEscrow.JobOptions(address(0), 0, true, 14 days, 0), bytes4(0));
+        uint256 id = _agentCreate(AgentEscrow.JobOptions(address(0), 0, true, 14 days, 0, address(0)), bytes4(0));
         assertTrue(escrow.getJobOptions(id).requireApproval);
     }
 
     function testAgentOptionsPathStillEnforcesThePolicy() public {
-        AgentEscrow.JobOptions memory o = AgentEscrow.JobOptions(address(0), 0, true, 14 days, 0);
+        AgentEscrow.JobOptions memory o = AgentEscrow.JobOptions(address(0), 0, true, 14 days, 0, address(0));
         _agentCreate(o, AgentEscrow.PolicyInactive.selector);
         _policy();
         uint256[] memory ms = _ms(101e6, 0);

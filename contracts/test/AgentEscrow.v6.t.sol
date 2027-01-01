@@ -112,7 +112,7 @@ contract AgentEscrowV6Test is Test {
         uint256 buyerBefore = token.balanceOf(buyer);
 
         vm.prank(arbiter);
-        escrow.resolve(id, 7000);
+        escrow.resolve(id, 7000, true);
 
         assertEq(uint8(escrow.getJob(id).status), uint8(AgentEscrow.Status.Split));
         assertEq(escrow.owed(provider), payout);
@@ -130,7 +130,7 @@ contract AgentEscrowV6Test is Test {
         token.setBlocked(buyer, true);
         (uint256 payout,, uint256 refund,) = escrow.quoteRuling(100e6, 4000, 200);
         vm.prank(arbiter);
-        escrow.resolve(id, 4000);
+        escrow.resolve(id, 4000, true);
         assertEq(token.balanceOf(provider), payout);
         assertEq(escrow.owed(buyer), refund);
 
@@ -152,7 +152,7 @@ contract AgentEscrowV6Test is Test {
         token.setBlocked(arbiter, true);
         (,,, uint256 arbiterFee) = escrow.quoteRuling(100e6, 10_000, 200);
         vm.prank(arbiter);
-        escrow.resolve(id, 10_000);
+        escrow.resolve(id, 10_000, true);
         assertEq(uint8(escrow.getJob(id).status), uint8(AgentEscrow.Status.Paid));
         assertEq(escrow.owed(arbiter), arbiterFee);
         _assertBacked();
@@ -247,7 +247,7 @@ contract AgentEscrowV6Test is Test {
         uint256 buyerBefore = token.balanceOf(buyer);
 
         vm.prank(arbiter);
-        escrow.resolve(id, share);
+        escrow.resolve(id, share, true);
 
         uint256 delivered = token.balanceOf(provider) + (token.balanceOf(buyer) - buyerBefore) + token.balanceOf(arbiter)
             + token.balanceOf(treasury);

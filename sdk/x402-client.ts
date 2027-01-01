@@ -116,6 +116,10 @@ export async function checkEscrowOffer(o: EscrowBuyerOptions, req: PaymentRequir
   if (owner && owner !== agent && !(await client.isProviderAllowed(owner, agent, provider))) {
     throw new X402Error('ProviderNotAllowed', `The owner (${owner}) has not allowed this agent to pay provider ${provider}. The owner can allow it with: npm run owner -- onboard ${provider}`);
   }
+  const approver = owner && owner !== agent ? await client.agentApprover(owner, agent) : null;
+  if (approver) {
+    throw new X402Error('ApproverRequired', `The owner requires ${approver} to approve everything this agent buys. Providers' x402 endpoints only accept standard jobs, so they would refuse it. Nothing was paid. Use agentsettle_create_job instead, or ask the owner.`);
+  }
   const offered = (x.arbiters ?? []).map((a) => getAddress(a));
   let arbiter: Address | undefined;
   if (o.arbiter) {

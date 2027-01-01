@@ -76,7 +76,7 @@ test('a simple job: open receipt first, final and stable once paid', async () =>
   assert.deepEqual(await buildReceipt(src(), id, [...hashes].reverse().concat(hashes)), r, 'order and duplicates do not matter');
 });
 
-test('the worked example sent to a partner: three milestones, commission, then a 30% ruling on the rest', async () => {
+test('the worked example a partner asked for: milestone 1 approved, 2 split 60/40, 3 canceled', async () => {
   await c.arbiter.setArbiterFee(200);
   await jump(7 * 86_400 + 1); // a raise takes a week to apply
   const id = await fund('300', { marketplace: MARKET, commissionBps: 1000, requireApproval: true }, ['100', '100', '100']);
@@ -84,11 +84,12 @@ test('the worked example sent to a partner: three milestones, commission, then a
   await c.owner.approve(id);
   await c.provider.deliver(id, hashEvidence('m2'));
   await c.owner.dispute(id);
-  await c.arbiter.resolve(id, 3000);
+  await c.arbiter.resolve(id, 6000);
   const r = await receiptOf(id);
-  assert.deepEqual([r.status, ...usdc(r)], ['Split', '141.332', '15.88', '1.588', '4', '137.2', '0', '0']);
+  assert.deepEqual([r.status, ...usdc(r)], ['Split', '141.332', '15.88', '1.588', '2', '139.2', '0', '0']);
   assert.deepEqual(r.entries.map((e) => e.type), ['funded', 'delivered', 'milestone_released', 'delivered', 'dispute_opened', 'dispute_settled']);
-  assert.deepEqual(r.entries[5].ruling, { providerSharePercent: '30', timedOut: false });
+  assert.deepEqual(r.entries[5].ruling, { providerSharePercent: '60', timedOut: false });
+  assert.equal(r.entries[5].milestone, 2);
   assert.equal(r.commissionPercent, '10');
   assert.equal(r.parties.marketplace, MARKET);
   const csv = receiptCsv(r).trim().split('\n');
@@ -164,6 +165,7 @@ test('verify: a genuine receipt passes, any edit fails, even with a recomputed h
     (x: any) => { x.entries[2].payments[0].to = MARKET; },
     (x: any) => { x.entries[0].at = '2020-01-01T00:00:00.000Z'; },
     (x: any) => { x.parties.provider = MARKET; },
+    (x: any) => { x.parties.approver = MARKET; },
     (x: any) => { x.note = 'also paid in cash'; },
   ]) await assert.rejects(verifyReceipt(src(), forge(edit)), /does not match the chain/);
   await assert.rejects(verifyReceipt(src(), { ...r, receiptHash: zeroHash }), /receiptHash/);
@@ -248,7 +250,7 @@ test('verify:deployment accepts exactly this contract and nothing else', async (
   const deploy = async (data: { abi: any; bytecode: Hex; args?: any[] }) => (await pub().waitForTransactionReceipt({ hash: await w.deployContract(data) })).contractAddress!;
   const old = await run(await deploy({ abi: agentEscrowAbi, bytecode, args: [d.token, d.roles.treasury, 100] }));
   assert.equal(old.code, 1);
-  assert.match(old.out, /NOT the one in this repository/);
+  assert.match(old.out, /is version 5, and this repository is at version 8/);
   const token = await deploy({ abi: mockUsdcAbi, bytecode: (await import('../../sdk/artifacts.ts')).mockUsdcBytecode });
   assert.match((await run(await deploy({ abi: agentEscrowAbi, bytecode: agentEscrowBytecode, args: [token, d.roles.treasury, 100] }))).out, /not the verified USDC/);
   assert.match((await run(d.token)).out, /not an AgentSettle escrow/);

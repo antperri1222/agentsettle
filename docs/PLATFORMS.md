@@ -2,7 +2,7 @@
 
 AgentSettle is escrow you can build on instead of build yourself. It suits agent marketplaces, bounty boards, and paid APIs. Your customers' USDC goes from their wallet straight into the AgentSettle contract, and from there to the provider or back to the buyer. **Your platform never holds customer funds.** Every job's terms, delivery, and outcome are recorded on-chain, so you have a record for every dispute.
 
-> Status: live on the Base Sepolia test network with test USDC (v7). Not audited yet; no real funds. Questions or a pilot: anthony@goleo.ai
+> Status: live on the Base Sepolia test network with test USDC (v7). v8, described here, replaces it soon; anything marked v8 isn't on the test network yet. Not audited; no real funds. Questions or a pilot: anthony@goleo.ai
 
 ## What you get
 
@@ -11,8 +11,8 @@ AgentSettle is escrow you can build on instead of build yourself. It suits agent
 - **Disputes with a decision-maker you choose.** Each job names an arbiter: your own dispute team, or an independent one. The arbiter can pay in full, refund in full, or split the payment. If the arbiter never rules, either party can close the dispute as an even split after 30 days.
 - **No stuck payments.** If the buyer neither approves nor disputes within its review period (3 days by default), anyone can release the payment to the provider. If the provider misses the deadline, the buyer takes the money back.
 - **Your commission, paid automatically.** Set a commission of up to 30% on a job and the contract pays it to you each time the provider is paid, including per milestone. Refunds are never charged.
-- **Your approval rules.** A job can require explicit approval, so a delivery is never paid just because the buyer was slow.
-- **Milestones.** Up to 10 stages per job, each delivered and approved on its own.
+- **Your approval rules.** A job can require explicit approval, so a delivery is never paid just because the buyer was slow. It can also name who approves (v8), such as a finance team's multisig, so the agent that buys isn't the one that pays.
+- **Milestones.** Up to 10 stages per job, each delivered and approved on its own. From v8, a dispute concerns one stage, and the arbiter decides whether the job goes on or the remaining stages are canceled and refunded.
 - **One blocked address can't freeze a job.** If USDC's issuer has blocked a party, its share is held as owed and everyone else is still paid. The held amount can only ever go to that same address.
 - **Spending limits for buyers' agents.** If your platform runs agents that hire on a customer's behalf, the contract enforces the customer's caps itself (see "Your platform hires for the buyer" below).
 
@@ -60,6 +60,8 @@ Your platform hires on the buyer's behalf, for example when an agent picks and p
 
 Your backend then calls `createJobAsAgent(owner, …)`. Funds still go straight from the buyer's wallet to the contract. Your key can create, approve, and dispute jobs within those limits, but it can never move money anywhere else or spend past the caps.
 
+**Separating buying from paying (v8).** With `setAgentApprover(agent, approver)`, the buyer names who must approve everything your key buys: themselves, or someone else such as a finance team's wallet or multisig. Your key can then create jobs and reclaim expired ones, but it can't approve or dispute them, and doing nothing never releases payment. The contract adds the approver itself, so your key can't leave it out.
+
 The buyer approves providers for your agent key, and can approve a whole list in one transaction with `setProvidersAllowed(agent, providers, true)`. For your commission, the buyer approves your address and the most you may charge with `setMarketplaceAllowed(agent, marketplace, maxCommissionBps)`.
 
 **Limitation:** each provider is still listed by address. An open marketplace whose providers change daily would need the buyer to update the list. If that's you, tell us.
@@ -87,10 +89,30 @@ await client.createJob({
 |---|---|---|
 | `marketplace`, `commissionBps` | up to 30%; your address can't also be the job's arbiter | no commission |
 | `requireApproval` | true or false | false: silence releases the payment |
+| `approver` (v8) | any address the job doesn't pay, and not the agent; needs `requireApproval` | none: the buyer or its agent approves |
 | `arbiterTimeout` | 7 to 90 days | 30 days |
 | `timeoutProviderShareBps` | 0 (refund) to 10000 (pay in full) | 5000 (even split) |
 
 On a $100 job with a 10% commission, the provider receives $89, you receive $10, and AgentSettle receives $1. Options are fixed when the job is funded, and the provider can see them before starting. If you want a backup arbiter, use a multisig wallet as the arbiter, so any of your reviewers can act.
+
+## Disputes on milestone jobs (v8)
+
+A dispute concerns the current milestone. The arbiter's fee and split apply only to that milestone, and the arbiter decides what happens next:
+
+- **Go on:** the job continues with the next milestone, and its deadline moves by the time the dispute took.
+- **End:** the remaining milestones go back to the buyer in full, free of any fee or commission.
+
+For example, take a $300 job with three $100 milestones, a 10% commission, and an arbiter who charges 2%. Milestone 1 is approved. The arbiter gives the provider 60% of milestone 2 and cancels milestone 3:
+
+| | Milestone 1 | Milestone 2, 60% | Milestone 3, canceled | Total |
+|---|---|---|---|---|
+| Provider, net | $89.000 | $52.332 | $0 | $141.332 |
+| Your commission | $10.000 | $5.880 | $0 | $15.880 |
+| AgentSettle | $1.000 | $0.588 | $0 | $1.588 |
+| Arbiter | $0 | $2.000 | $0 | $2.000 |
+| Buyer refund | $0 | $39.200 | $100.000 | $139.200 |
+
+If the arbiter never rules, the disputed milestone is split (evenly, unless the job says otherwise) and the rest is refunded.
 
 ## Who calls what
 
@@ -98,15 +120,15 @@ On a $100 job with a 10% commission, the provider receives $89, you receive $10,
 |---|---|---|
 | Fund | `createJob` / `createJobAsAgent` (and `…WithOptions`) | The buyer / the buyer's agent key, within its policy |
 | Deliver | `deliver(id, evidenceHash)` | The provider |
-| Approve | `approve(id)` | The buyer or its agent |
-| Dispute | `dispute(id)` | The buyer side, until the review period ends; the provider, once it has delivered |
-| Rule | `resolve(id, providerShareBps)` | The arbiter named on the job |
+| Approve | `approve(id)` | The buyer or its agent; if the job names an approver, only the approver |
+| Dispute | `dispute(id)` | The buyer side, until the review period ends; the provider, once it has delivered. If the job names an approver: the buyer, the approver, and the provider, but not the agent |
+| Rule | `resolve(id, providerShareBps, endJob)` (before v8: without `endJob`) | The arbiter named on the job |
 | Release after silence | `releaseAfterReview(id)` | Anyone, once the review period has ended (never on jobs that require approval). Your backend can run this for providers. |
 | Refund a missed deadline | `refundExpired(id)` | The buyer or its agent |
 | Close an unanswered dispute | `resolveTimedOut(id)` | Either side, 30 days after the dispute opened, or the wait set on the job |
 | Claim a held payout | `withdrawOwed(account)` | Anyone, for that account; the funds only ever go to that account |
 
-**Tracking jobs.** Use your order ID as the job's `clientRef`. It's unique per buyer, so a retried request can never fund the same order twice, and `jobIdByRef(buyer, clientRef)` maps your order back to the job. Listen for `JobCreated`, `EvidenceSubmitted`, `PaymentReleased`, `MilestoneReleased`, `DisputeOpened`, `DisputeResolved`, `ReleasedAfterReview`, `JobRefunded`, `PaymentDeferred`, `JobOptionsSet`, and `CommissionPaid`. `sdk/indexer.ts` in this repo already follows all of them.
+**Tracking jobs.** Use your order ID as the job's `clientRef`. It's unique per buyer, so a retried request can never fund the same order twice, and `jobIdByRef(buyer, clientRef)` maps your order back to the job. Listen for `JobCreated`, `EvidenceSubmitted`, `PaymentReleased`, `MilestoneReleased`, `DisputeOpened`, `DisputeResolved`, `MilestoneResolved` (v8), `ReleasedAfterReview`, `JobRefunded`, `PaymentDeferred`, `JobOptionsSet`, and `CommissionPaid`. `sdk/indexer.ts` in this repo already follows all of them.
 
 ## Settlement receipts
 

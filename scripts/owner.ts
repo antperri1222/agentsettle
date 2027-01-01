@@ -10,6 +10,7 @@
 //   npm run owner -- allow-arbiter <arbiterAddress>      let the agent name this arbiter on its jobs (v2 contracts)
 //   npm run owner -- disallow-arbiter <arbiterAddress>
 //   npm run owner -- revoke                              stop the agent from funding new jobs immediately
+//   npm run owner -- approver <address|me|off>           who must approve what the agent buys (see npm run approver)
 //   npm run owner -- stop                                emergency: revoke the agent AND set the USDC allowance to zero
 //   npm run owner -- setup <usdc> <perJob> <daily> <days>   one unlock: allowance, policy, own provider agent, default arbiter
 //   npm run owner -- onboard <providerAddress> [eth]     allowlist a new provider and top up its gas (default 0.0001 ETH)
@@ -51,6 +52,10 @@ async function status() {
   const review = await c.reviewPeriodOf(owner).catch(() => null); // null on contracts before v5
   if (review !== null) console.log(`review period for new jobs: ${Number(review) / 3600} hours (after a delivery, approve or dispute within this time, or the provider can release the payment)`);
   console.log(`buyer agent ${agent}: policy ${active && now < expires ? 'ACTIVE' : 'INACTIVE'} · $${formatUsdcUnits(perJob)}/job · $${formatUsdcUnits(daily)}/day · spent today $${formatUsdcUnits(spent)} · expires ${expires ? new Date(Number(expires) * 1000).toLocaleString() : '—'}`);
+  if (c.contractVersion >= 8) {
+    const who = await c.agentApprover(owner, agent);
+    console.log(`payments for the agent's new jobs are approved by: ${who ? `${who}${who === owner ? ' (you)' : ''} only` : 'the agent itself, or you'}`);
+  }
   if (process.env.PROVIDER_AGENT_ADDRESS || network.name === 'anvil') {
     const p = network.name === 'anvil' ? JSON.parse(readFileSync(LOCAL_FILE, 'utf8')).roles.providerAgent : process.env.PROVIDER_AGENT_ADDRESS!;
     const ok = await pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName: 'providerAllowed', args: [owner, agent, getAddress(p)] });
@@ -135,6 +140,13 @@ try {
       console.log(cmd === 'allow-marketplace' ? `✓ the agent may agree to a commission of up to ${pct}% for ${m}` : `✓ ${m} can no longer be paid a commission on the agent's new jobs`);
       break;
     }
+    case 'approver': {
+      if (!args[0]) throw new Error('Usage: approver <address | me | off>');
+      const who = args[0] === 'off' ? null : args[0] === 'me' ? owner : addr(args[0]);
+      show(await (await signer()).setAgentApprover(agent, who));
+      console.log(who ? `✓ from now on, only ${who}${who === owner ? ' (you)' : ''} can release payment for jobs the agent creates. Review them with: npm run approver` : '✓ the agent can approve its own jobs again (jobs already funded keep their approver)');
+      await status(); break;
+    }
     case 'revoke': show(await (await signer()).revokePolicy(agent)); await status(); break;
     case 'stop': {
       // Allowance first: it is what lets the contract take USDC from this wallet at all.
@@ -169,7 +181,7 @@ try {
       await status(); break;
     }
     default:
-      console.log('Usage: npm run owner -- status | approve <usdc> | policy <perJob> <daily> <days> | allow <addr> [more…] | disallow <addr> [more…] | allow-marketplace <addr> <maxPercent> | disallow-marketplace <addr> | allow-arbiter <addr> | disallow-arbiter <addr> | revoke | stop | setup <usdc> <perJob> <daily> <days> | onboard <addr> [eth] | review-period <hours>');
+      console.log('Usage: npm run owner -- status | approve <usdc> | policy <perJob> <daily> <days> | allow <addr> [more…] | disallow <addr> [more…] | allow-marketplace <addr> <maxPercent> | disallow-marketplace <addr> | allow-arbiter <addr> | disallow-arbiter <addr> | approver <addr|me|off> | revoke | stop | setup <usdc> <perJob> <daily> <days> | onboard <addr> [eth] | review-period <hours>');
       process.exitCode = cmd ? 1 : 0;
   }
 } catch (e) {

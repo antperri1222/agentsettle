@@ -179,7 +179,7 @@ test('SDK and dashboard indexer: commission on milestones and rulings adds up to
   await idx.poll();
   let j = idx.jobs().find((x) => x.id === String(id))!;
   assert.deepEqual([j.payout, j.fee, j.commission, j.remaining], ['0.84', '0.01', '0.15', '2']);
-  assert.deepEqual(j.options, { marketplace: MARKET, commissionBps: 1500, requireApproval: false, arbiterTimeoutDays: 30, timeoutProviderShareBps: 10_000 });
+  assert.deepEqual(j.options, { marketplace: MARKET, commissionBps: 1500, requireApproval: false, arbiterTimeoutDays: 30, timeoutProviderShareBps: 10_000, approver: null });
 
   await owner.dispute(id);
   const quote = await arbiter.quoteDispute(await arbiter.getJob(id), 5000);

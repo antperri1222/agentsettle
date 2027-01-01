@@ -58,7 +58,7 @@ If in doubt between two levels, treat it as the more serious one.
 | Disputed | The arbiter rules | Either side closes it once the arbiter's time is up |
 | Finished, but a payout is held | `withdrawOwed`, once the address can receive USDC again | It stays held for that address |
 
-**How long can it take?** If a party won't cooperate, the longest path is a deadline of up to 90 days, a review of up to 30 days and an arbiter wait of up to 90 days, 210 days in total. With default settings the review is 3 days and the arbiter wait 30. This assumes one side acts as soon as it is allowed to: a job nobody touches stays where it is.
+**How long can it take?** If a party won't cooperate, the longest path is a deadline of up to 90 days, a review of up to 30 days and an arbiter wait of up to 90 days, 210 days in total. On a milestone job, each dispute that the arbiter settles without ending the job adds the time it took. With default settings the review is 3 days and the arbiter wait 30. This assumes one side acts as soon as it is allowed to: a job nobody touches stays where it is.
 
 ### If our tools are down
 
@@ -66,10 +66,11 @@ Every action can be sent straight to the contract with Foundry's `cast`, from th
 
 ```bash
 cast send <escrow> "providerRefund(uint256)" <jobId>  --account <keystore> --rpc-url <rpc>   # provider
-cast send <escrow> "approve(uint256)" <jobId>         --account <keystore> --rpc-url <rpc>   # buyer or its agent
+cast send <escrow> "approve(uint256)" <jobId>         --account <keystore> --rpc-url <rpc>   # buyer or its agent, or only the job's approver if it has one
 cast send <escrow> "dispute(uint256)" <jobId>         --account <keystore> --rpc-url <rpc>   # buyer side, or provider after delivering
 cast send <escrow> "refundExpired(uint256)" <jobId>   --account <keystore> --rpc-url <rpc>   # buyer side, after the deadline
-cast send <escrow> "resolve(uint256,uint16)" <jobId> <providerShareBps> --account <keystore> --rpc-url <rpc>   # arbiter; 10000 = pay, 0 = refund
+cast send <escrow> "resolve(uint256,uint16,bool)" <jobId> <providerShareBps> <endJob> --account <keystore> --rpc-url <rpc>   # arbiter; 10000 = pay, 0 = refund; true = end the job
+# on v7 and earlier: "resolve(uint256,uint16)" <jobId> <providerShareBps>
 cast send <usdc>   "approve(address,uint256)" <escrow> 0 --account <keystore> --rpc-url <rpc>   # owner: allowance to zero
 ```
 
@@ -77,7 +78,7 @@ cast send <usdc>   "approve(address,uint256)" <escrow> 0 --account <keystore> --
 
 | Key | What a thief can do | What to do |
 |---|---|---|
-| **Agent** | Fund jobs with providers the owner allowed, up to the caps, and approve the open jobs that agent funded | The owner runs `stop`, then disputes every open job from the owner wallet. A disputed job can no longer be approved. |
+| **Agent** | Fund jobs with providers the owner allowed, up to the caps, and approve the open jobs that agent funded. If the owner has named an approver (v8), it can only fund jobs, not get them paid | The owner runs `stop`, then disputes every open job from the owner wallet. A disputed job can no longer be approved. |
 | **Owner** | Everything the owner can, including moving the USDC in that wallet | Run `stop` if you still can, and move the remaining USDC to a new wallet. Refunds on open jobs still go to the old address. |
 | **Provider** | Take future payouts sent to that address, or refund jobs | The buyer disputes its open jobs. The payout address of a job can't be changed. |
 | **Arbiter** | Decide the disputed jobs that name it, between that job's buyer and provider only | Owners run `disallow-arbiter`. Open jobs keep their arbiter, so settle them without a dispute. |

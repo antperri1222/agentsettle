@@ -1,5 +1,6 @@
 import { decodeEventLog, erc20Abi, getAddress, keccak256, toBytes, zeroAddress, type Address, type Hex, type PublicClient } from 'viem';
 import { agentEscrowAbi } from './artifacts.ts';
+import { escrowEventsAbi } from './legacy.ts';
 import { JOB_STATUS, type JobStatus } from './client.ts';
 import type { NetworkConfig } from './networks.ts';
 import { canonical, formatUsdcUnits } from './terms.ts';
@@ -25,7 +26,7 @@ export interface ReceiptPayment {
   deferred: boolean;
 }
 export interface ReceiptEntry {
-  type: 'funded' | 'delivered' | 'milestone_released' | 'released' | 'dispute_opened' | 'dispute_settled' | 'refunded';
+  type: 'funded' | 'delivered' | 'milestone_released' | 'released' | 'dispute_opened' | 'dispute_settled' | 'milestone_settled' | 'refunded';
   at: string;
   block: string;
   tx: Hex;
@@ -38,7 +39,11 @@ export interface ReceiptEntry {
   by?: Address;
   /** true when a release happened because the review period ended without an answer. */
   afterReviewPeriod?: boolean;
-  /** dispute_settled: the provider's share of what was left after the arbiter's fee, and whether the arbiter never ruled. */
+  /**
+   * dispute_settled (the job ended) and milestone_settled (v8: it went on): the provider's share after the arbiter's fee,
+   * and whether the arbiter never ruled. From contract v8 the share is of `milestone` only, and a refund on
+   * dispute_settled includes any later milestones. Before v8 it was of everything still held.
+   */
   ruling?: { providerSharePercent: string; timedOut: boolean };
   payments?: ReceiptPayment[];
 }
@@ -56,7 +61,7 @@ export interface SettlementReceipt {
   /** The buyer's order reference (hash of its idempotency key) and the hash of the agreed terms. */
   clientRef: Hex;
   termsHash: Hex;
-  parties: { buyer: Address; buyerAgent: Address | null; provider: Address; arbiter: Address; marketplace: Address | null; treasury: Address };
+  parties: { buyer: Address; buyerAgent: Address | null; provider: Address; arbiter: Address; marketplace: Address | null; treasury: Address; /** v8: only present if the job names one. */ approver?: Address };
   amount: string;
   milestones: string[];
   commissionPercent: string;
@@ -100,6 +105,7 @@ export async function buildReceipt(src: ReceiptSource, jobId: bigint, txHashes: 
   const expected = src.token ?? network.usdcAddress;
   if (expected && !same(expected, token)) throw new ReceiptError(`Escrow ${escrow} does not pay in the verified USDC`);
   const treasury = getAddress(await read<Address>('treasury'));
+  const version = Number(await read<number>('VERSION'));
 
   // 1. Read each transaction from the chain and keep only this escrow's events for this job.
   const hashes = [...new Set(txHashes.map((h) => h.toLowerCase() as Hex))];
@@ -122,7 +128,7 @@ export async function buildReceipt(src: ReceiptSource, jobId: bigint, txHashes: 
         } catch { /* some other token event */ }
       } else if (same(log.address, escrow)) {
         let ev;
-        try { ev = decodeEventLog({ abi: agentEscrowAbi, data: log.data, topics: log.topics }); } catch { continue; }
+        try { ev = decodeEventLog({ abi: escrowEventsAbi, data: log.data, topics: log.topics }); } catch { continue; }
         if ((ev.args as any)?.id !== jobId) continue;
         events.push({ name: ev.eventName, args: ev.args, tx: hash, block: r.blockNumber, logIndex: log.logIndex! });
         mine++;
@@ -164,6 +170,7 @@ export async function buildReceipt(src: ReceiptSource, jobId: bigint, txHashes: 
   let lastEvidence: Hex | null = null;
   let commissionBps = 0;
   let marketplace: Address | null = null;
+  let approver: Address | null = null;
   const total = { provider: 0n, marketplace: 0n, treasury: 0n, arbiter: 0n, buyer: 0n };
   const entries: ReceiptEntry[] = [];
   const need = (e: Ev, ...from: JobStatus[]) => {
@@ -173,7 +180,7 @@ export async function buildReceipt(src: ReceiptSource, jobId: bigint, txHashes: 
     // Emitted in the same transaction, after the payout it belongs to and before the next payout of this job.
     const i = events.indexOf(e);
     for (const x of events.slice(i + 1)) {
-      if (x.tx !== e.tx || ['MilestoneReleased', 'PaymentReleased', 'DisputeResolved'].includes(x.name)) return 0n;
+      if (x.tx !== e.tx || ['MilestoneReleased', 'PaymentReleased', 'DisputeResolved', 'MilestoneResolved'].includes(x.name)) return 0n;
       if (x.name === 'CommissionPaid') {
         if (!marketplace || !same(x.args.marketplace, marketplace)) throw new ReceiptError(`Commission in ${e.tx} went to an address that is not the job's marketplace`);
         return x.args.amount;
@@ -193,7 +200,7 @@ export async function buildReceipt(src: ReceiptSource, jobId: bigint, txHashes: 
         entries.push({ type: 'funded', ...base, amount: formatUsdcUnits(a.amount), by: getAddress(a.agent === zeroAddress ? a.buyer : a.agent) });
         break;
       case 'MilestonesSet': milestones = [...a.amounts]; break;
-      case 'JobOptionsSet': commissionBps = Number(a.commissionBps); marketplace = a.marketplace === zeroAddress ? null : getAddress(a.marketplace); break;
+      case 'JobOptionsSet': commissionBps = Number(a.commissionBps); marketplace = a.marketplace === zeroAddress ? null : getAddress(a.marketplace); approver = !a.approver || a.approver === zeroAddress ? null : getAddress(a.approver); break;
       case 'EvidenceSubmitted':
         need(e, 'Funded');
         status = 'Delivered'; lastEvidence = a.evidenceHash;
@@ -223,20 +230,28 @@ export async function buildReceipt(src: ReceiptSource, jobId: bigint, txHashes: 
         status = 'Disputed';
         entries.push({ type: 'dispute_opened', ...base, milestone: released + 1, by: getAddress(a.by) });
         break;
-      case 'DisputeResolved': {
+      case 'DisputeResolved':
+      case 'MilestoneResolved': {
         need(e, 'Disputed');
+        const goesOn = e.name === 'MilestoneResolved';
         const share = Number(a.providerShareBps);
         const commission = commissionIn(e);
-        status = share === 10_000 ? 'Paid' : share === 0 ? 'Refunded' : 'Split';
+        // v8: paying the disputed milestone in full while returning later ones is a split too.
+        status = goesOn ? 'Funded' : share === 10_000 && a.buyerRefund === 0n ? 'Paid' : share === 0 ? 'Refunded' : 'Split';
         total.provider += a.providerPayout; total.treasury += a.protocolFee; total.marketplace += commission; total.buyer += a.buyerRefund; total.arbiter += a.arbiterFee;
         entries.push({
-          type: 'dispute_settled', ...base, by: getAddress(a.by), ruling: { providerSharePercent: pct(share), timedOut: Boolean(a.timedOut) },
+          type: goesOn ? 'milestone_settled' : 'dispute_settled', ...base, ...(version >= 8 ? { milestone: released + 1 } : {}),
+          by: getAddress(goesOn ? created.arbiter : a.by), ruling: { providerSharePercent: pct(share), timedOut: Boolean(a.timedOut) },
           payments: [
             ...pay(e.tx, 'provider', created.provider, a.providerPayout), ...pay(e.tx, 'treasury', treasury, a.protocolFee),
             ...(commission ? pay(e.tx, 'marketplace', marketplace!, commission) : []),
             ...pay(e.tx, 'buyer', created.buyer, a.buyerRefund), ...pay(e.tx, 'arbiter', created.arbiter, a.arbiterFee),
           ],
         });
+        if (goesOn) {
+          if (Number(a.milestone) !== released || a.providerPayout + a.protocolFee + commission + a.buyerRefund + a.arbiterFee !== milestones[released]) throw new ReceiptError(`The ruling on milestone ${released + 1} does not add up in ${e.tx}`);
+          released++;
+        }
         break;
       }
       case 'JobRefunded':
@@ -267,7 +282,7 @@ export async function buildReceipt(src: ReceiptSource, jobId: bigint, txHashes: 
     jobId: String(jobId), status, final, clientRef: created.clientRef as Hex, termsHash: created.termsHash as Hex,
     parties: {
       buyer: getAddress(created.buyer), buyerAgent: created.agent === zeroAddress ? null : getAddress(created.agent),
-      provider: getAddress(created.provider), arbiter: getAddress(created.arbiter), marketplace, treasury,
+      provider: getAddress(created.provider), arbiter: getAddress(created.arbiter), marketplace, treasury, ...(approver ? { approver } : {}),
     },
     amount: formatUsdcUnits(created.amount), milestones: milestones.map(formatUsdcUnits), commissionPercent: pct(commissionBps), entries,
     totals: {

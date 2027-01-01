@@ -92,7 +92,7 @@ contract AgentEscrowV4Test is Test {
         vm.expectEmit(true, true, true, true, address(escrow));
         emit DisputeResolved(id, 7000, 68_257_000, 343_000, 29_400_000, 2_000_000, false, arbiter);
         vm.prank(arbiter);
-        escrow.resolve(id, 7000);
+        escrow.resolve(id, 7000, true);
         Bal memory b1 = _bal();
         assertEq(b1.arbiter - b0.arbiter, 2_000_000);
         assertEq(b1.provider - b0.provider, 68_257_000);
@@ -110,8 +110,8 @@ contract AgentEscrowV4Test is Test {
         uint256 a = _disputed(HUNDRED);
         uint256 b = _disputed(HUNDRED);
         vm.startPrank(arbiter);
-        escrow.resolve(a, 10_000);
-        escrow.resolve(b, 0);
+        escrow.resolve(a, 10_000, true);
+        escrow.resolve(b, 0, true);
         vm.stopPrank();
         assertEq(uint8(escrow.getJob(a).status), uint8(AgentEscrow.Status.Paid));
         assertEq(uint8(escrow.getJob(b).status), uint8(AgentEscrow.Status.Refunded));
@@ -122,7 +122,7 @@ contract AgentEscrowV4Test is Test {
     function testRulingWithoutFeeMatchesV3() public {
         uint256 id = _disputed(HUNDRED);
         vm.prank(arbiter);
-        escrow.resolve(id, 10_000);
+        escrow.resolve(id, 10_000, true);
         (uint256 payout, uint256 fee) = escrow.quote(HUNDRED);
         assertEq(token.balanceOf(provider), payout);
         assertEq(token.balanceOf(treasury), fee);
@@ -133,17 +133,17 @@ contract AgentEscrowV4Test is Test {
         uint256 id = _disputed(HUNDRED);
         vm.prank(arbiter);
         vm.expectRevert(AgentEscrow.InvalidAmount.selector);
-        escrow.resolve(id, 10_001);
+        escrow.resolve(id, 10_001, true);
     }
 
     function testOnlyTheJobsArbiterCanRule() public {
         uint256 id = _disputed(HUNDRED);
         vm.prank(stranger);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
-        escrow.resolve(id, 5000);
+        escrow.resolve(id, 5000, true);
         vm.prank(buyer);
         vm.expectRevert(AgentEscrow.Forbidden.selector);
-        escrow.resolve(id, 0);
+        escrow.resolve(id, 0, true);
     }
 
     function testPartialRulingOnMilestoneJobConcernsOnlyTheRemainder() public {
@@ -161,7 +161,7 @@ contract AgentEscrowV4Test is Test {
         escrow.dispute(id);
         uint256 buyerBefore = token.balanceOf(buyer);
         vm.prank(arbiter);
-        escrow.resolve(id, 5000);
+        escrow.resolve(id, 5000, true);
         assertEq(token.balanceOf(buyer) - buyerBefore, 35_000_000, "half of the 70 still held");
         assertEq(token.balanceOf(address(escrow)), 0);
         assertEq(uint8(escrow.getJob(id).status), uint8(AgentEscrow.Status.Split));
@@ -180,7 +180,7 @@ contract AgentEscrowV4Test is Test {
         vm.prank(buyer);
         escrow.dispute(id);
         vm.prank(arbiter);
-        escrow.resolve(id, 0);
+        escrow.resolve(id, 0, true);
         assertEq(token.balanceOf(arbiter), 3_000_000);
     }
 
@@ -242,7 +242,7 @@ contract AgentEscrowV4Test is Test {
         assertEq(uint8(escrow.getJob(id).status), uint8(AgentEscrow.Status.Split));
         vm.prank(arbiter);
         vm.expectRevert(AgentEscrow.InvalidState.selector);
-        escrow.resolve(id, 10_000);
+        escrow.resolve(id, 10_000, true);
     }
 
     function testOnlyPartiesCanCloseATimedOutDispute() public {
@@ -283,7 +283,7 @@ contract AgentEscrowV4Test is Test {
         uint256 id = _disputed(amount);
         Bal memory b0 = _bal();
         vm.prank(arbiter);
-        escrow.resolve(id, share);
+        escrow.resolve(id, share, true);
         Bal memory b1 = _bal();
         uint256 out = (b1.provider - b0.provider) + (b1.treasury - b0.treasury) + (b1.buyer - b0.buyer) + (b1.arbiter - b0.arbiter);
         assertEq(out, amount);

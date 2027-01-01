@@ -34,6 +34,11 @@ contract EscrowHandler is Test {
     uint256 public customTimeouts;
     uint256 public blockedAutoReleases;
     address public market = makeAddr("market");
+    uint256 public continuedRulings; // v8 coverage counters
+    uint256 public endedEarly;
+    uint256 public approverReleases;
+    address public approver = makeAddr("approver");
+    address public agent = makeAddr("inv-agent");
     mapping(uint256 => uint8) public settledCount; // id => number of terminal transitions observed
 
     constructor(AgentEscrow e, BlocklistUSDC t, address b, address p, address a, address tr) {
@@ -54,8 +59,8 @@ contract EscrowHandler is Test {
     /// ~70% of calls come from the role that is allowed to act; the rest from a random (often wrong) actor.
     function _who(uint256 seed, address intended) internal view returns (address) {
         if (seed % 10 < 7) return intended;
-        uint256 r = (seed / 10) % 4;
-        return r == 0 ? buyer : r == 1 ? provider : r == 2 ? arbiter : stranger;
+        uint256 r = (seed / 10) % 6;
+        return r == 0 ? buyer : r == 1 ? provider : r == 2 ? arbiter : r == 3 ? approver : r == 4 ? agent : stranger;
     }
 
     function _pickOpen(uint256 seed) internal view returns (uint256) {
@@ -86,6 +91,22 @@ contract EscrowHandler is Test {
         } catch {} // fails while the buyer is blocklisted
     }
 
+    /// v8: the agent funds a job from the buyer's allowance; the buyer has named an approver for it (see setUp).
+    function createAsAgent(uint256 amount, uint256 seed) external {
+        amount = bound(amount, 3, 20_000_000);
+        if (token.balanceOf(buyer) < amount) return;
+        uint256[] memory ms = new uint256[](2);
+        ms[0] = amount / 2;
+        ms[1] = amount - ms[0];
+        vm.prank(agent);
+        try escrow.createJobAsAgent(
+            buyer, provider, arbiter, ms, uint64(block.timestamp + 1 + seed % 20 days), keccak256("t"), bytes32(++refNonce)
+        ) returns (uint256 id) {
+            ghostFunded += amount;
+            assertEq(escrow.getJobOptions(id).approver, approver);
+        } catch {}
+    }
+
     /// v7: random options, sometimes invalid (which must revert and take nothing).
     function _createWithOptions(uint256[] memory ms, uint256 amount, uint64 deadline, uint256 seed) internal {
         AgentEscrow.JobOptions memory o;
@@ -97,8 +118,12 @@ contract EscrowHandler is Test {
         o.arbiterTimeout = uint32(bound(seed >> 32, 6 days, 40 days));
         uint256 k = (seed >> 64) % 4;
         o.timeoutProviderShareBps = k == 0 ? 0 : k == 1 ? 10_000 : uint16(bound(seed >> 72, 0, 10_000));
+        uint256 who = (seed >> 90) % 3;
+        if (who == 0) o.approver = approver; // fails unless requireApproval is set too
+        if (who == 1) o.approver = buyer;
         vm.prank(buyer);
         try escrow.createJobWithOptions(provider, arbiter, ms, deadline, keccak256("t"), bytes32(++refNonce), o) {
+            assertTrue(o.approver == address(0) || o.requireApproval);
             ghostFunded += amount;
             if (o.commissionBps > 0) commissionJobs++;
             assertLe(o.commissionBps, 3000);
@@ -153,14 +178,17 @@ contract EscrowHandler is Test {
         try escrow.dispute(id) {
             // v7: a provider only ever gets into a dispute with a delivery on record.
             if (who == provider) assertEq(uint8(before), uint8(AgentEscrow.Status.Delivered));
+            assertTrue(who != agent, "an agent with an approver never opens a dispute");
         } catch {}
     }
 
     uint16 internal nextShare;
+    bool internal nextEnd;
 
     /// v4: any split from 0% to 100% (sometimes out of range, which must revert).
     function resolve(uint256 seed, uint256 whoSeed, uint16 shareSeed) external {
         nextShare = uint16(bound(shareSeed, 0, 10_200));
+        nextEnd = whoSeed % 2 == 0;
         _settle(seed, whoSeed, 1, false);
     }
 
@@ -218,27 +246,64 @@ contract EscrowHandler is Test {
         }
     }
 
+    function _intended(uint8 kind, uint256 id, uint256 whoSeed) internal view returns (address) {
+        if (kind == 1) return arbiter;
+        if (kind == 3 || kind == 5) return provider;
+        if (kind == 4) return whoSeed % 2 == 0 ? buyer : provider;
+        address named = escrow.getJobOptions(id).approver;
+        return kind == 0 && named != address(0) && whoSeed % 4 != 0 ? named : buyer;
+    }
+
+    function _checkApprover(uint256 id, address caller) internal {
+        address named = escrow.getJobOptions(id).approver;
+        assertEq(caller, named == address(0) ? buyer : named);
+        if (named != address(0)) approverReleases++;
+    }
+
+    /// What an action moves: an approval or ruling only the current milestone, a refund everything still held.
+    function _amounts(uint256 id, AgentEscrow.Job memory j, bool oneMilestone) internal view returns (uint256 amount, uint256 later) {
+        amount = j.amount - j.released;
+        if (!oneMilestone) return (amount, 0);
+        (uint256[] memory ms,) = escrow.getMilestones(id);
+        later = amount - ms[j.milestonesPaid];
+        amount = ms[j.milestonesPaid];
+    }
+
+    /// v8: a ruling either ends the job (later milestones go back whole) or opens the next milestone.
+    function _checkRuling(uint256 id, AgentEscrow.Job memory before, uint256 later, bool timedOut) internal {
+        if (timedOut || nextEnd || later == 0) {
+            ghostRefunded += later;
+            if (later > 0) endedEarly++;
+            assertEq(escrow.remaining(id), 0);
+            return;
+        }
+        continuedRulings++;
+        AgentEscrow.Job memory j = escrow.getJob(id);
+        assertEq(uint8(j.status), uint8(AgentEscrow.Status.Funded));
+        assertEq(j.milestonesPaid, before.milestonesPaid + 1);
+        assertEq(j.amount - j.released, later);
+        assertEq(j.deadline - before.deadline, block.timestamp - before.disputedAt);
+    }
+
     function _settle(uint256 seed, uint256 whoSeed, uint8 kind, bool pay) internal {
         uint256 id = seed % 2 == 0 ? _pickOpen(seed / 2) : _pick(seed / 2);
         if (id == 0) return;
         AgentEscrow.Job memory before = escrow.getJob(id);
-        uint256 amount = before.amount - before.released; // what a ruling or refund moves
-        if ((kind == 0 || kind == 5) && before.status == AgentEscrow.Status.Delivered) {
-            (uint256[] memory ms,) = escrow.getMilestones(id);
-            amount = ms[before.milestonesPaid]; // an approval moves only the current milestone
-        }
-        address intended = kind == 1 ? arbiter : (kind == 3 || kind == 5) ? provider : kind == 4 ? (whoSeed % 2 == 0 ? buyer : provider) : buyer;
-        address caller = _who(whoSeed, intended);
+        bool open = uint8(before.status) >= 1 && uint8(before.status) <= 3; // a finished job must refuse every action
+        (uint256 amount, uint256 later) = _amounts(id, before, open && kind != 2 && kind != 3);
+        address caller = _who(whoSeed, _intended(kind, id, whoSeed));
         uint256 owedBefore = escrow.totalOwed();
         vm.prank(caller);
         bool ok;
         if (kind == 0) {
             try escrow.approve(id) {
                 ok = true;
+                // v8: with a named approver, nobody else ever releases a payment.
+                _checkApprover(id, caller);
                 pay = true;
             } catch {}
         } else if (kind == 1) {
-            try escrow.resolve(id, nextShare) {
+            try escrow.resolve(id, nextShare, nextEnd) {
                 ok = true;
             } catch {}
         } else if (kind == 5) {
@@ -268,6 +333,7 @@ contract EscrowHandler is Test {
             } catch {}
         }
         if (!ok) return;
+        assertTrue(open);
         if (escrow.totalOwed() > owedBefore) deferrals++;
         AgentEscrow.Status after_ = escrow.getJob(id).status;
         if (after_ == AgentEscrow.Status.Paid || after_ == AgentEscrow.Status.Refunded || after_ == AgentEscrow.Status.Split) {
@@ -276,6 +342,7 @@ contract EscrowHandler is Test {
         if (kind == 1 || kind == 4) {
             if (after_ == AgentEscrow.Status.Split && kind == 1) splitRulings++;
             _recordRuling(id, before, amount, kind == 4);
+            _checkRuling(id, before, later, kind == 4);
             return;
         }
         if (pay) {
@@ -313,6 +380,13 @@ contract AgentEscrowInvariantTest is Test {
         escrow.setArbiterFee(200);
         vm.warp(block.timestamp + 7 days);
         handler = new EscrowHandler(escrow, token, buyer, provider, arbiter, treasury);
+        // v8: an agent with a budget whose jobs must be approved by someone else.
+        vm.startPrank(buyer);
+        escrow.setPolicy(handler.agent(), 20_000_000, 200_000_000, uint64(block.timestamp + 3650 days));
+        escrow.setProviderAllowed(handler.agent(), provider, true);
+        escrow.setArbiterAllowed(handler.agent(), arbiter, true);
+        escrow.setAgentApprover(handler.agent(), handler.approver());
+        vm.stopPrank();
         targetContract(address(handler));
     }
 
@@ -383,6 +457,7 @@ contract AgentEscrowInvariantTest is Test {
         totTimeout += handler.timedOutCloses();
         totFee += handler.feeRulings();
         emit log_named_string("v7 commission jobs / custom timeouts / auto-releases refused", string.concat(vm.toString(handler.commissionJobs()), " / ", vm.toString(handler.customTimeouts()), " / ", vm.toString(handler.blockedAutoReleases())));
+        emit log_named_string("v8 rulings that continued / ended early / releases by an approver", string.concat(vm.toString(handler.continuedRulings()), " / ", vm.toString(handler.endedEarly()), " / ", vm.toString(handler.approverReleases())));
         emit log_named_uint("v5 releases after review", handler.reviewReleases());
         emit log_named_string("v6 deferred settlements / owed withdrawals", string.concat(vm.toString(handler.deferrals()), " / ", vm.toString(handler.withdrawals())));
         emit log_named_string("v4 paths hit (split rulings / timed-out closes / rulings with a fee)", string.concat(vm.toString(handler.splitRulings()), " / ", vm.toString(handler.timedOutCloses()), " / ", vm.toString(handler.feeRulings())));

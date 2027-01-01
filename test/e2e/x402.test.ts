@@ -229,3 +229,12 @@ test('payload checks: wrong network and expired authorization', async () => {
 });
 
 export type { Hex };
+
+test('an agent whose purchases need a separate approval is stopped before paying an x402 endpoint', async () => {
+  await owner.setAgentApprover(d.roles.buyerAgent, d.roles.owner);
+  try {
+    const before = await owner.tokenBalance(d.roles.owner);
+    await assert.rejects(fetchWithEscrow(`${apiUrl}/summarize`, post({ text: 'a b c' }), buyerOpts()), (e: unknown) => e instanceof X402Error && e.code === 'ApproverRequired' && /Nothing was paid/.test(e.message));
+    assert.equal(await owner.tokenBalance(d.roles.owner), before);
+  } finally { await owner.setAgentApprover(d.roles.buyerAgent, null); }
+});

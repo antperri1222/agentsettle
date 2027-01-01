@@ -20,4 +20,4 @@ runs = 1000
 [invariant]
 runs = 256
 depth = 64
-fail_on_revert = false
+fail_on_revert = true # the handler catches expected reverts, so any other one is a failed check

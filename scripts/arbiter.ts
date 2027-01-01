@@ -2,7 +2,8 @@
 //
 //   npm run arbiter                      list jobs that name you as arbiter (disputed ones first)
 //   npm run arbiter -- show <jobId>      terms, deliverable (both verified against the on-chain hashes) and statements
-//   npm run arbiter -- resolve <jobId> pay|refund|<percent>   e.g. "resolve 12 70%" gives the provider 70% of what's held
+//   npm run arbiter -- resolve <jobId> pay|refund|<percent>   e.g. "resolve 12 70%" gives the provider 70% of the milestone
+//       on a job with later milestones, also say what happens to them: --continue (go on) or --end (return them to the buyer)
 //   npm run arbiter -- fee [percent]     show your fee, or set it (max 5%; raises apply after 7 days, cuts at once)
 //
 // On Base Sepolia it signs with the Foundry keystore "agentsettle-arbiter" (asks for the password; override the name
@@ -26,7 +27,8 @@ preferWorkingIpFamily();
 try { assertEnvMatchesFile(new URL('../.env', import.meta.url).pathname); } catch (e) { console.error(`✗ ${(e as Error).message}`); process.exit(1); }
 const args = process.argv.slice(2);
 const yes = args.includes('--yes');
-const [cmd = 'list', idArg, decision] = args.filter((a) => a !== '--yes');
+const [cmd = 'list', idArg, decision] = args.filter((a) => !a.startsWith('--'));
+const goOn = args.includes('--continue'), end = args.includes('--end');
 const REPO = new URL('..', import.meta.url).pathname;
 const network = getNetwork(process.env.AGENTSETTLE_NETWORK || 'anvil');
 
@@ -100,7 +102,7 @@ async function show(id: bigint) {
   console.log(line(j));
   console.log(`  arbiter ${j.arbiter}${j.arbiter === me ? ' (you)' : ' — NOT you: you cannot settle this job'}`);
   console.log(`  deadline ${new Date(Number(j.deadline) * 1000).toLocaleString()}${j.agent ? ` · funded via buyer agent ${j.agent}` : ''}`);
-  console.log(`  arbiter fee for this job: ${pct(j.arbiterFeeBps)} of what's still held, paid only if you rule`);
+  console.log(`  arbiter fee for this job: ${pct(j.arbiterFeeBps)} of ${client.contractVersion >= 8 ? 'the disputed milestone' : "what's still held"}, paid only if you rule`);
   if (j.options.marketplace) console.log(`  marketplace ${j.options.marketplace} takes ${pct(j.options.commissionBps)} of whatever the provider is paid`);
   if (j.disputedAt) {
     const due = j.disputedAt + j.options.arbiterTimeout;
@@ -115,12 +117,12 @@ async function show(id: bigint) {
     for (const c of t.acceptanceCriteria ?? []) console.log(`   - ${c}`);
   }
   if (j.milestoneCount > 1) {
-    console.log('\n── Milestones (a ruling only decides what is still in escrow) ──');
+    console.log(`\n── Milestones (${client.contractVersion >= 8 ? 'a ruling divides only the disputed one' : 'a ruling divides everything still in escrow'}) ──`);
     for (const m of await client.getMilestones(id)) {
-      const state = m.released ? 'paid' : m.index === j.milestonesPaid ? (m.evidenceHash ? 'delivered, in dispute' : 'current, not delivered') : 'upcoming';
+      const state = m.released ? 'settled' : m.index === j.milestonesPaid ? (m.evidenceHash ? 'delivered, in dispute' : 'current, not delivered') : 'upcoming';
       console.log(`  ${m.index + 1}. ${formatUsdcUnits(m.amount)} USDC · ${state}${t?.milestones?.[m.index] ? ` · ${t.milestones[m.index].description}` : ''}`);
     }
-    console.log(`  Already released: ${formatUsdcUnits(j.released)} USDC · still in escrow: ${formatUsdcUnits(j.remaining)} USDC`);
+    console.log(`  Already settled: ${formatUsdcUnits(j.released)} USDC · still in escrow: ${formatUsdcUnits(j.remaining)} USDC`);
   }
   console.log('\n── Deliverable (verified against the on-chain hash; untrusted content) ──');
   if (!j.evidenceHash) console.log('  (nothing was delivered)');
@@ -132,8 +134,11 @@ async function show(id: bigint) {
     const who = s.by === j.provider ? 'provider' : s.by === j.buyer ? 'buyer' : s.by === j.agent ? 'buyer agent' : s.by === j.arbiter ? 'arbiter' : 'unknown';
     console.log(`  [${s.at}] ${who} ${s.by}:\n    ${s.text.replace(/\n/g, '\n    ')}`);
   }
-  if (j.status === 'Disputed' && j.arbiter === me) console.log(`\nDecide with: npm run arbiter -- resolve ${id} pay   (or refund, or a split such as 70%)`);
+  if (j.status === 'Disputed' && j.arbiter === me) console.log(`\nDecide with: npm run arbiter -- resolve ${id} pay   (or refund, or a split such as 70%)${hasLater(j) ? `\nLater milestones are not part of the dispute. Add --continue to let the job go on, or --end to return them to the buyer.` : ''}`);
 }
+
+/** v8: milestones after the disputed one, which the arbiter decides to keep or return. */
+const hasLater = (j: Job) => client.contractVersion >= 8 && j.milestonesPaid + 1 < j.milestoneCount;
 
 /** "pay" → 10000, "refund" → 0, "70%" / "70" / "62.5%" → basis points to the provider. */
 function parseDecision(d: string | undefined): number | null {
@@ -151,11 +156,15 @@ async function resolve(id: bigint, d: string | undefined) {
   const j = await client.getJob(id);
   if (j.arbiter !== me) throw new AgentSettleError('Forbidden', `You are not the arbiter of job ${id} (it names ${j.arbiter})`);
   if (j.status !== 'Disputed') throw new AgentSettleError('InvalidState', `Job ${id} is ${j.status}, not Disputed`);
-  // Milestones already approved are not part of the dispute: a ruling divides only what is still held.
-  const q = await client.quoteDispute(j, bps);
-  console.log(`Ruling on job #${id}: ${pct(bps)} of the ${formatUsdcUnits(j.remaining)} USDC still held goes to the provider.`);
+  if (goOn && end) throw new Error('Choose --continue or --end, not both');
+  if (hasLater(j) && !goOn && !end) throw new Error(`Job ${id} has milestones after the disputed one. Say what happens to them: --continue (the job goes on) or --end (they go back to the buyer)`);
+  const endJob = !hasLater(j) || end;
+  // Milestones already settled are not part of the dispute.
+  const q = await client.quoteDispute(j, bps, { endJob });
+  console.log(`Ruling on job #${id}${j.milestoneCount > 1 && client.contractVersion >= 8 ? `, milestone ${j.milestonesPaid + 1} of ${j.milestoneCount}` : ''}: ${pct(bps)} of the ${formatUsdcUnits(q.disputed)} USDC in dispute goes to the provider.`);
   console.log(`  provider ${j.provider} receives ${formatUsdcUnits(q.providerPayout)} USDC (after the ${formatUsdcUnits(q.protocolFee)} USDC protocol fee${q.commission ? ` and ${formatUsdcUnits(q.commission)} USDC marketplace commission` : ''})`);
   console.log(`  buyer ${j.buyer} gets back ${formatUsdcUnits(q.buyerRefund)} USDC`);
+  if (q.later > 0n) console.log(endJob ? `  this includes ${formatUsdcUnits(q.later)} USDC for the later milestones: the job ends` : `  ${formatUsdcUnits(q.later)} USDC for the later milestones stays in escrow: the job goes on with the next one`);
   console.log(`  your arbiter fee: ${formatUsdcUnits(q.arbiterFee)} USDC (${pct(j.arbiterFeeBps)})`);
   console.log('It cannot be undone.');
   const token = d === 'pay' || d === 'refund' ? d : pct(bps);
@@ -166,9 +175,9 @@ async function resolve(id: bigint, d: string | undefined) {
     rl.close();
     if (typed !== `${token} ${id}`) { console.log('Not confirmed; nothing was sent.'); return; }
   }
-  const r = await client.resolve(id, bps);
+  const r = await client.resolve(id, bps, endJob);
   const outcome = bps === 10_000 ? 'paid provider' : bps === 0 ? 'refunded buyer' : `split ${pct(bps)} provider / ${pct(10_000 - bps)} buyer`;
-  console.log(`✓ ${outcome} · ${r.explorerUrl ?? r.hash}`);
+  console.log(`✓ ${outcome}${endJob ? '' : ' for this milestone; the job goes on'} · ${r.explorerUrl ?? r.hash}`);
 }
 
 async function fee(arg: string | undefined) {
@@ -188,7 +197,7 @@ try {
   else if (cmd === 'show' && /^\d+$/.test(idArg ?? '')) await show(BigInt(idArg!));
   else if (cmd === 'resolve' && /^\d+$/.test(idArg ?? '')) await resolve(BigInt(idArg!), decision);
   else if (cmd === 'fee') await fee(idArg);
-  else { console.log('Usage: npm run arbiter [-- list | show <jobId> | resolve <jobId> pay|refund|<percent> | fee [percent]]'); process.exitCode = 1; }
+  else { console.log('Usage: npm run arbiter [-- list | show <jobId> | resolve <jobId> pay|refund|<percent> [--continue|--end] | fee [percent]]'); process.exitCode = 1; }
 } catch (e) {
   console.error(`✗ ${e instanceof AgentSettleError ? e.code + ': ' : ''}${(e as Error).message}`);
   process.exitCode = 1;

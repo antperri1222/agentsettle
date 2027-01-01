@@ -43,14 +43,14 @@
     head.append(title, node('span', 'pill ' + j.status.toLowerCase(), j.status.toUpperCase() + (j.settled ? ' ✓' : '')));
     box.append(head);
     if (j.milestones && j.milestones.length > 1) {
-      const parts = j.milestones.map((m, i) => `${i + 1}: ${m.amount}${m.released ? ' ✓' : m.evidenceHash ? ' (delivered)' : ''}`);
-      box.append(node('p', 'tiny muted', `Milestones ${j.milestonesPaid}/${j.milestones.length} paid · ${parts.join(' · ')} · in escrow ${j.remaining}`));
+      const parts = j.milestones.map((m, i) => `${i + 1}: ${m.amount}${m.rulingProviderShareBps !== undefined ? ` (ruled: ${m.rulingProviderShareBps / 100}% to the provider)` : m.released ? ' ✓' : m.evidenceHash ? ' (delivered)' : ''}`);
+      box.append(node('p', 'tiny muted', `Milestones ${j.milestonesPaid}/${j.milestones.length} settled · ${parts.join(' · ')} · in escrow ${j.remaining}`));
     }
     if (j.options) {
       const o = j.options;
       box.append(node('p', 'tiny muted', [
         o.marketplace ? `${o.commissionBps / 100}% commission to ${role(data, o.marketplace)}` : '',
-        o.requireApproval ? 'needs explicit approval' : '',
+        o.approver ? `approved only by ${role(data, o.approver)}` : o.requireApproval ? 'needs explicit approval' : '',
         `if the arbiter never rules: ${o.timeoutProviderShareBps / 100}% to the provider after ${o.arbiterTimeoutDays} days`,
       ].filter(Boolean).join(' · ')));
     }

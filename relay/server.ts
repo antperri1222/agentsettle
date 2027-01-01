@@ -92,6 +92,13 @@ export function createRelay(opts: RelayOptions) {
     res.end(type === 'application/json' ? JSON.stringify(body) : (body as Buffer));
   };
 
+  /** v8: a job's named approver may read its files too, to review what it is asked to pay for. */
+  let version: number | null = null;
+  async function approverOf(jobId: bigint): Promise<Address> {
+    version ??= Number(await pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName: 'VERSION' }));
+    return version < 8 ? zeroAddress : (await pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName: 'getJobOptions', args: [jobId] })).approver;
+  }
+
   async function readBody(req: IncomingMessage): Promise<Buffer> {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -175,7 +182,7 @@ export function createRelay(opts: RelayOptions) {
           : await authenticate(req, (ts) => statementsReadMessage(network.chainId, escrow, jobId, ts));
         const job = await pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName: 'getJob', args: [jobId] });
         if (job.status === 0) return send(res, 404, { error: 'No such job' });
-        const parties = [job.buyer, job.provider, job.agent, job.arbiter].filter((a) => a !== zeroAddress).map((a) => getAddress(a));
+        const parties = [job.buyer, job.provider, job.agent, job.arbiter, await approverOf(jobId)].filter((a) => a !== zeroAddress).map((a) => getAddress(a));
         if (!parties.includes(signer)) return send(res, 403, { error: 'Signer is not a party to this job' });
         const existing = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')).sort() : [];
         if (req.method === 'GET') {
@@ -200,7 +207,7 @@ export function createRelay(opts: RelayOptions) {
         const job = await pub.readContract({ address: escrow, abi: agentEscrowAbi, functionName: 'getJob', args: [jobId] });
         if (job.status === 0) return send(res, 404, { error: 'No such job' });
         // v2+: each job names its own arbiter, who may read the job's files too.
-        const parties = [job.buyer, job.provider, job.agent, job.arbiter].filter((a) => a !== zeroAddress).map((a) => getAddress(a));
+        const parties = [job.buyer, job.provider, job.agent, job.arbiter, await approverOf(jobId)].filter((a) => a !== zeroAddress).map((a) => getAddress(a));
         if (!parties.includes(signer)) return send(res, 403, { error: 'Signer is not a party to this job' });
         let hash = (kind === 'terms' ? job.termsHash : job.evidenceHash).toLowerCase();
         // v3 milestones: an earlier milestone's deliverable can be requested by its hash, if that hash is on-chain.

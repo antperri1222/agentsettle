@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname } from 'node:path';
 import { decodeEventLog, getAddress, type Address, type Hex, type PublicClient } from 'viem';
 import { agentEscrowAbi } from './artifacts.ts';
+import { escrowEventsAbi } from './legacy.ts';
 import { explorerTx, type NetworkConfig } from './networks.ts';
 import { formatUsdcUnits, parseUsdcUnits } from './terms.ts';
 import type { JobStatus } from './client.ts';
@@ -50,7 +51,7 @@ export interface IndexedJob {
   fee: string | null;
   totalGasCostWei: string;
   /** Milestone amounts in order (one entry for a single payment) and how far the job has progressed. */
-  milestones: { amount: string; evidenceHash: Hex | null; released: boolean }[];
+  milestones: { amount: string; evidenceHash: Hex | null; /** Settled: approved, or ruled on. */ released: boolean; /** v8: the arbiter's ruling on this milestone, if the job went on after it. */ rulingProviderShareBps?: number }[];
   milestonesPaid: number;
   /** Amount still held in escrow. */
   remaining: string;
@@ -63,7 +64,7 @@ export interface IndexedJob {
   /** v6: payouts that could not be delivered (e.g. a blocklisted recipient) and are held as owed to that address. */
   deferred: { recipient: Address; amount: string }[];
   /** v7: non-default job options, or null for a standard job. */
-  options: { marketplace: Address | null; commissionBps: number; requireApproval: boolean; arbiterTimeoutDays: number; timeoutProviderShareBps: number } | null;
+  options: { marketplace: Address | null; commissionBps: number; requireApproval: boolean; arbiterTimeoutDays: number; timeoutProviderShareBps: number; approver: Address | null } | null;
   /** v7: paid to the marketplace so far, or null. */
   commission: string | null;
   events: IndexedEvent[];
@@ -203,7 +204,7 @@ export class EscrowIndexer {
     const out: RawLog[] = [];
     for (const log of logs) {
       try {
-        const ev = decodeEventLog({ abi: agentEscrowAbi, data: log.data, topics: log.topics });
+        const ev = decodeEventLog({ abi: escrowEventsAbi, data: log.data, topics: log.topics });
         if (!ev.args || !('id' in (ev.args as object))) continue; // policy/allowlist events are not job history
         out.push({ eventName: ev.eventName, args: ev.args, blockNumber: log.blockNumber!, txHash: log.transactionHash!, logIndex: log.logIndex! });
       } catch { /* unknown event: ignore */ }
@@ -294,12 +295,14 @@ export class EscrowIndexer {
   jobs(): IndexedJob[] {
     const map = new Map<string, IndexedJob>();
     // Payout/fee are running totals across released milestones; remaining = amount - released.
+    const units = (v: string | null) => (v === null ? 0n : parseUsdcUnits(v));
     const addRelease = (job: IndexedJob, payout: bigint, fee: bigint) => {
-      const units = (v: string | null) => (v === null ? 0n : parseUsdcUnits(v));
       job.payout = formatUsdcUnits(units(job.payout) + payout);
       job.fee = formatUsdcUnits(units(job.fee) + fee);
       job.remaining = formatUsdcUnits(BigInt(job.amountUnits) - parseUsdcUnits(job.payout) - parseUsdcUnits(job.fee) - units(job.commission));
     };
+    const addRefund = (job: IndexedJob, amount: bigint) => { if (amount > 0n || job.refunded !== null || job.status === 'Refunded') job.refunded = formatUsdcUnits(units(job.refunded) + amount); };
+    const addArbiterFee = (job: IndexedJob, amount: bigint) => { if (amount > 0n) job.arbiterFee = formatUsdcUnits(units(job.arbiterFee) + amount); };
     const all = [...this.committed.map((l) => [l, true] as const), ...this.tentative.map((l) => [l, false] as const)];
     for (const [log, isCommitted] of all) {
       const id = String(log.args.id);
@@ -341,9 +344,11 @@ export class EscrowIndexer {
           job.options = {
             marketplace: market, commissionBps: Number(a.commissionBps), requireApproval: Boolean(a.requireApproval),
             arbiterTimeoutDays: Number(a.arbiterTimeout) / 86_400, timeoutProviderShareBps: Number(a.timeoutProviderShareBps),
+            approver: !a.approver || /^0x0+$/.test(a.approver) ? null : getAddress(a.approver),
           };
           ev.detail = {
             ...(market ? { marketplace: market, commission: `${Number(a.commissionBps) / 100}%` } : {}),
+            ...(job.options.approver ? { approver: job.options.approver } : {}),
             approval: a.requireApproval ? 'explicit approval required' : 'released if the buyer does not respond',
             ifNoRuling: `${Number(a.timeoutProviderShareBps) / 100}% to the provider after ${Number(a.arbiterTimeout) / 86_400} days`,
           };
@@ -390,7 +395,7 @@ export class EscrowIndexer {
           }
           break;
         case 'JobRefunded':
-          if (job) { job.status = 'Refunded'; job.settled = isCommitted; job.remaining = '0'; job.refunded = formatUsdcUnits(log.args.amount); ev.detail = { amount: formatUsdcUnits(log.args.amount) }; }
+          if (job) { job.status = 'Refunded'; job.settled = isCommitted; job.remaining = '0'; addRefund(job, log.args.amount); ev.detail = { amount: formatUsdcUnits(log.args.amount) }; }
           break;
         case 'PaymentDeferred':
           // v6: the job still settled; this part waits in the escrow until the recipient can receive it.
@@ -401,16 +406,38 @@ export class EscrowIndexer {
           // The amounts follow in MilestoneReleased / PaymentReleased; this records why the money moved.
           ev.detail = { reason: 'the buyer did not respond within the review period', milestone: String(Number(log.args.milestone) + 1) };
           break;
+        case 'MilestoneResolved': {
+          // v8: the arbiter ruled on one milestone and the job goes on with the next.
+          if (!job) break;
+          const a = log.args;
+          const m = Number(a.milestone);
+          const share = Number(a.providerShareBps);
+          const left = parseUsdcUnits(job.remaining) - a.providerPayout - a.protocolFee - a.buyerRefund - a.arbiterFee; // CommissionPaid follows
+          job.status = 'Funded'; job.milestonesPaid = m + 1; job.deadline = String(a.deadline);
+          if (job.milestones[m]) { job.milestones[m].released = true; job.milestones[m].rulingProviderShareBps = share; }
+          if (a.providerPayout > 0n || a.protocolFee > 0n) addRelease(job, a.providerPayout, a.protocolFee);
+          addRefund(job, a.buyerRefund);
+          addArbiterFee(job, a.arbiterFee);
+          job.remaining = formatUsdcUnits(left);
+          ev.detail = {
+            milestone: `${m + 1} of ${job.milestones.length}`, ruling: `${share / 100}% of this milestone to the provider; the job goes on`,
+            providerPayout: formatUsdcUnits(a.providerPayout), protocolFee: formatUsdcUnits(a.protocolFee),
+            buyerRefund: formatUsdcUnits(a.buyerRefund), ...(a.arbiterFee > 0n ? { arbiterFee: formatUsdcUnits(a.arbiterFee) } : {}),
+          };
+          break;
+        }
         case 'DisputeResolved': {
           if (!job) break;
           const a = log.args;
           const share = Number(a.providerShareBps);
-          job.status = share === 10_000 ? 'Paid' : share === 0 ? 'Refunded' : 'Split';
+          // v8: a full payment for the disputed milestone that returns later ones is a split too.
+          const paidInFull = share === 10_000 && a.buyerRefund === 0n;
+          job.status = paidInFull ? 'Paid' : share === 0 ? 'Refunded' : 'Split';
           job.settled = isCommitted;
-          if (share === 10_000) { for (const m of job.milestones) m.released = true; job.milestonesPaid = job.milestones.length; }
+          if (paidInFull) { for (const m of job.milestones) m.released = true; job.milestonesPaid = job.milestones.length; }
           if (a.providerPayout > 0n || a.protocolFee > 0n) addRelease(job, a.providerPayout, a.protocolFee);
-          job.refunded = a.buyerRefund > 0n ? formatUsdcUnits(a.buyerRefund) : job.refunded;
-          job.arbiterFee = a.arbiterFee > 0n ? formatUsdcUnits(a.arbiterFee) : null;
+          if (a.buyerRefund > 0n) addRefund(job, a.buyerRefund);
+          addArbiterFee(job, a.arbiterFee);
           job.ruling = { providerShareBps: share, timedOut: Boolean(a.timedOut) };
           job.remaining = '0';
           ev.detail = {

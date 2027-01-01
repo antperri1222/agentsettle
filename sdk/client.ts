@@ -17,6 +17,7 @@ import {
 } from 'viem';
 import { agentEscrowAbi, mockUsdcAbi } from './artifacts.ts';
 import { FORBIDDEN_CHAIN_IDS, explorerTx, type NetworkConfig } from './networks.ts';
+import { escrowV7Abi } from './legacy.ts';
 import { clientRefFromKey } from './terms.ts';
 import { envBuilderCodeSuffix } from './builder-code.ts';
 
@@ -35,14 +36,16 @@ export interface JobOptions {
   requireApproval: boolean;
   /** Seconds a dispute waits for the arbiter before either party can close it (7 to 90 days). */
   arbiterTimeout: bigint;
-  /** The provider's share (basis points) of what is still held when a dispute is closed that way. */
+  /** The provider's share (basis points) of the disputed milestone when a dispute is closed that way. */
   timeoutProviderShareBps: number;
+  /** v8: the only address that can approve a delivery; null = the buyer or its agent. Needs requireApproval. */
+  approver: Address | null;
 }
 export const DEFAULT_JOB_OPTIONS: Readonly<JobOptions> = Object.freeze({
-  marketplace: null, commissionBps: 0, requireApproval: false, arbiterTimeout: ARBITER_TIMEOUT_SECONDS, timeoutProviderShareBps: 5000,
+  marketplace: null, commissionBps: 0, requireApproval: false, arbiterTimeout: ARBITER_TIMEOUT_SECONDS, timeoutProviderShareBps: 5000, approver: null,
 });
 const sameOptions = (a: JobOptions, b: JobOptions) => a.marketplace === b.marketplace && a.commissionBps === b.commissionBps
-  && a.requireApproval === b.requireApproval && a.arbiterTimeout === b.arbiterTimeout && a.timeoutProviderShareBps === b.timeoutProviderShareBps;
+  && a.requireApproval === b.requireApproval && a.arbiterTimeout === b.arbiterTimeout && a.timeoutProviderShareBps === b.timeoutProviderShareBps && a.approver === b.approver;
 
 /**
  * Distinct lifecycle stages a write passes through. The dashboard must never collapse these:
@@ -90,18 +93,18 @@ export interface Job {
   /** Evidence for the most recently delivered milestone. */
   evidenceHash: Hex | null;
   clientRef: Hex;
-  /** Amount already paid out through approved milestones (provider payout + fee). */
+  /** Gross amount of the milestones already settled: approved, or ruled on (v8). */
   released: bigint;
   /** What the escrow still holds for this job. */
   remaining: bigint;
   milestoneCount: number;
-  /** Milestones approved so far; while the job is open this is also the index of the current milestone. */
+  /** Milestones settled so far (approved, or ruled on since v8); while the job is open, also the index of the current one. */
   milestonesPaid: number;
   /** v7: marketplace commission, explicit approval and timeout outcome (the defaults on older contracts). */
   options: JobOptions;
 }
 
-export interface Milestone { index: number; amount: bigint; evidenceHash: Hex | null; released: boolean }
+export interface Milestone { index: number; amount: bigint; evidenceHash: Hex | null; /** Settled: approved, or ruled on (v8). */ released: boolean }
 
 /** Generous gas limit for any AgentSettle call (createJob with milestones is ~285k). Used only for the funds check. */
 const GAS_CHECK_LIMIT = 400_000n;
@@ -184,7 +187,7 @@ export class AgentSettleClient {
   readonly publicClient: PublicClient;
   readonly escrow: Address;
   readonly token: Address;
-  /** The contract's VERSION (0 if it predates the constant). Job options need 7 or later. */
+  /** The contract's VERSION (0 if it predates the constant). Job options need 7 or later; approvers and rulings on one milestone need 8. */
   readonly contractVersion: number;
   readonly wallet?: Wallet;
   private onStage?: ConnectOptions['onStage'];
@@ -244,6 +247,9 @@ export class AgentSettleClient {
     return this.wallet.account.address;
   }
 
+  /** The ABI for calls that changed in version 8. */
+  private get changedAbi() { return (this.contractVersion >= 8 ? agentEscrowAbi : escrowV7Abi) as typeof agentEscrowAbi; }
+
   // ───────────── reads ─────────────
 
   async getJob(id: bigint): Promise<Job> {
@@ -280,10 +286,12 @@ export class AgentSettleClient {
   /** v7: a job's options. On older contracts every job has the defaults. */
   async getJobOptions(id: bigint): Promise<JobOptions> {
     if (this.contractVersion < 7) return { ...DEFAULT_JOB_OPTIONS };
-    const o = await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'getJobOptions', args: [id] });
+    const o = await this.publicClient.readContract({ address: this.escrow, abi: this.changedAbi, functionName: 'getJobOptions', args: [id] });
+    const approver = (o as { approver?: Address }).approver;
     return {
       marketplace: o.marketplace === zeroAddress ? null : getAddress(o.marketplace), commissionBps: Number(o.commissionBps),
       requireApproval: o.requireApproval, arbiterTimeout: BigInt(o.arbiterTimeout), timeoutProviderShareBps: Number(o.timeoutProviderShareBps),
+      approver: !approver || approver === zeroAddress ? null : getAddress(approver),
     };
   }
 
@@ -294,12 +302,19 @@ export class AgentSettleClient {
     return { providerPayout, protocolFee, commission };
   }
 
-  /** How ending `job`'s dispute would divide what it still holds. `timedOut` = closed because the arbiter never ruled. */
-  async quoteDispute(job: Job, providerShareBps: number, timedOut = false) {
-    const arbiterFee = timedOut ? 0n : (job.remaining * BigInt(job.arbiterFeeBps)) / 10_000n;
-    const rest = job.remaining - arbiterFee;
+  /**
+   * How a ruling on `job`'s dispute would divide the money. v8: the split applies to the disputed milestone only; later
+   * milestones go back to the buyer whole if the job ends, or stay in escrow. Before v8 it applied to everything held.
+   * `timedOut` = closed because the arbiter never ruled (always ends the job, no arbiter fee).
+   */
+  async quoteDispute(job: Job, providerShareBps: number, o: { timedOut?: boolean; endJob?: boolean } = {}) {
+    const disputed = this.contractVersion >= 8 && job.milestoneCount > 1 ? (await this.getMilestones(job.id))[job.milestonesPaid]?.amount ?? job.remaining : job.remaining;
+    const later = job.remaining - disputed;
+    const ends = o.timedOut || later === 0n || (o.endJob ?? true);
+    const arbiterFee = o.timedOut ? 0n : (disputed * BigInt(job.arbiterFeeBps)) / 10_000n;
+    const rest = disputed - arbiterFee;
     const gross = (rest * BigInt(providerShareBps)) / 10_000n;
-    return { ...(await this.quoteRelease(job, gross)), buyerRefund: rest - gross, arbiterFee };
+    return { ...(await this.quoteRelease(job, gross)), buyerRefund: rest - gross + (ends ? later : 0n), arbiterFee, disputed, later, ends };
   }
 
   /** Each milestone's amount, delivered evidence (if any) and whether it has been paid out. */
@@ -474,6 +489,11 @@ export class AgentSettleClient {
     if (milestones.reduce((a, b) => a + b, 0n) !== p.amount) throw new AgentSettleError('InvalidMilestones', 'Milestone amounts must add up to the job amount');
     const options: JobOptions = { ...DEFAULT_JOB_OPTIONS, ...p.options };
     if (options.marketplace) options.marketplace = getAddress(options.marketplace);
+    if (options.approver) {
+      options.approver = getAddress(options.approver);
+      if (this.contractVersion < 8) throw new AgentSettleError('OptionsNotSupported', `This escrow contract is version ${this.contractVersion}; naming an approver needs version 8`);
+      if (!options.requireApproval) throw new AgentSettleError('InvalidOptions', 'A job with an approver must also require explicit approval');
+    }
     const custom = !sameOptions(options, DEFAULT_JOB_OPTIONS);
     if (custom && this.contractVersion < 7) throw new AgentSettleError('OptionsNotSupported', `This escrow contract is version ${this.contractVersion}; job options need version 7`);
     const clientRef = clientRefFromKey(p.idempotencyKey);
@@ -481,15 +501,17 @@ export class AgentSettleClient {
     const existing = await this.jobIdByRef(buyer, clientRef);
     if (existing !== 0n) {
       const job = await this.getJob(existing);
-      const same = job.provider === getAddress(p.provider) && job.arbiter === getAddress(p.arbiter) && job.amount === p.amount && job.termsHash === p.termsHash && sameOptions(job.options, options);
+      const same = job.provider === getAddress(p.provider) && job.arbiter === getAddress(p.arbiter) && job.amount === p.amount && job.termsHash === p.termsHash
+        // The contract adds the owner's approver to an agent's job, so that isn't a difference in what was asked for.
+        && sameOptions(job.options, p.owner && !options.approver && job.options.approver ? { ...options, approver: job.options.approver, requireApproval: true } : options);
       if (!same) throw new AgentSettleError('IdempotencyConflict', 'Idempotency key was already used with different parameters');
       return { jobId: existing, reused: true, receipt: null };
     }
     const base = [p.provider, p.arbiter, milestones, p.deadline, p.termsHash, clientRef] as const;
     const fn = `createJob${p.owner ? 'AsAgent' : ''}${custom ? 'WithOptions' : ''}`;
-    const receipt = await this.send(fn, this.escrow, agentEscrowAbi, fn, [
+    const receipt = await this.send(fn, this.escrow, custom ? this.changedAbi : agentEscrowAbi, fn, [
       ...(p.owner ? [p.owner] : []), ...base,
-      ...(custom ? [{ ...options, marketplace: options.marketplace ?? zeroAddress, arbiterTimeout: Number(options.arbiterTimeout) }] : []),
+      ...(custom ? [{ ...options, marketplace: options.marketplace ?? zeroAddress, approver: options.approver ?? zeroAddress, arbiterTimeout: Number(options.arbiterTimeout) }] : []),
     ]);
     const r = await this.publicClient.getTransactionReceipt({ hash: receipt.hash });
     for (const log of r.logs) {
@@ -506,13 +528,16 @@ export class AgentSettleClient {
   approve(id: bigint) { return this.send('approve', this.escrow, agentEscrowAbi, 'approve', [id]); }
   dispute(id: bigint) { return this.send('dispute', this.escrow, agentEscrowAbi, 'dispute', [id]); }
   /**
-   * Arbiter ruling on a disputed job: the provider's share of what's still held (after the arbiter's fee), in basis
-   * points (0 = refund the buyer in full, 10_000 = pay the provider in full). `true`/`false` mean 100% / 0%.
+   * Arbiter ruling on the disputed milestone: the provider's share of it (after the arbiter's fee), in basis points
+   * (0 = refund the buyer in full, 10_000 = pay the provider in full). `true`/`false` mean 100% / 0%.
+   * `endJob` (v8, default true): end the job and return any later milestones to the buyer; false = go on with the next.
+   * Before v8 a ruling always divided everything still held and ended the job.
    */
-  resolve(id: bigint, providerShare: number | boolean) {
+  resolve(id: bigint, providerShare: number | boolean, endJob = true) {
     const bps = typeof providerShare === 'boolean' ? (providerShare ? 10_000 : 0) : providerShare;
     if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) throw new AgentSettleError('InvalidShare', 'The provider share must be a whole number of basis points from 0 to 10000');
-    return this.send('resolve', this.escrow, agentEscrowAbi, 'resolve', [id, bps]);
+    if (this.contractVersion < 8 && !endJob) throw new AgentSettleError('OptionsNotSupported', `This escrow contract is version ${this.contractVersion}; ruling on one milestone and continuing needs version 8`);
+    return this.send('resolve', this.escrow, this.changedAbi, 'resolve', this.contractVersion >= 8 ? [id, bps, endJob] : [id, bps]);
   }
   /** Either party closes a dispute the arbiter hasn't ruled on in time (30 days and an even split, unless the job says otherwise). */
   resolveTimedOut(id: bigint) { return this.send('resolveTimedOut', this.escrow, agentEscrowAbi, 'resolveTimedOut', [id]); }
@@ -533,6 +558,17 @@ export class AgentSettleClient {
   }
   /** v6: pays `account`'s owed balance to `account` itself (anyone may call; funds never go elsewhere). */
   withdrawOwed(account: Address) { return this.send('withdrawOwed', this.escrow, agentEscrowAbi, 'withdrawOwed', [account]); }
+  /** v8: who must approve the jobs `agent` funds for `owner`, or null if the agent and the owner may. */
+  async agentApprover(owner: Address, agent: Address): Promise<Address | null> {
+    if (this.contractVersion < 8) return null;
+    const a = await this.publicClient.readContract({ address: this.escrow, abi: agentEscrowAbi, functionName: 'agentApprover', args: [owner, agent] });
+    return a === zeroAddress ? null : getAddress(a);
+  }
+  /** v8: names who must approve the jobs `agent` funds from now on (this wallet itself or someone else); null = back to normal. */
+  setAgentApprover(agent: Address, approver: Address | null) {
+    if (this.contractVersion < 8) throw new AgentSettleError('OptionsNotSupported', `This escrow contract is version ${this.contractVersion}; a separate approver needs version 8`);
+    return this.send('setAgentApprover', this.escrow, agentEscrowAbi, 'setAgentApprover', [agent, approver ?? zeroAddress]);
+  }
   /** v7: allows (or removes) many providers for `agent` in one transaction. */
   setProvidersAllowed(agent: Address, providers: Address[], allowed: boolean) { return this.send('setProvidersAllowed', this.escrow, agentEscrowAbi, 'setProvidersAllowed', [agent, providers, allowed]); }
   /** v7: lets `agent` agree to a commission of up to `maxBps` (max 3000) for `marketplace`; 0 removes it. */
