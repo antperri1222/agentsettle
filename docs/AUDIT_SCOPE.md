@@ -12,7 +12,7 @@ AgentSettle is conditional USDC escrow for AI agents on Base. A buyer, or an age
 
 A job can also carry optional terms, fixed at funding: a marketplace commission, explicit approval only (no release on silence), a named approver, and a different outcome if the arbiter never rules.
 
-Jobs can be split into up to 10 milestones. This brief describes v8. The version live on Base Sepolia today is v7 ([`0xbf22a0FD…c2b56Eb2`](https://sepolia.basescan.org/address/0xbf22a0FD4Ae74B2A25D468217F47eb9Ac2b56Eb2)); v8 replaces it there before the audit. No version has ever held real funds.
+Jobs can be split into up to 10 milestones. This brief describes v8, which is live on Base Sepolia at [`0x5CB0d95D…b90B00A1`](https://sepolia.basescan.org/address/0x5CB0d95D33033b72f3530D6A0bB03aB0b90B00A1). No version has ever held real funds.
 
 ## Scope
 
@@ -100,7 +100,7 @@ These are documented in [THREAT_MODEL.md](THREAT_MODEL.md). We'd like your view 
 - **Agent self-approval: optional protection since v8.** By default, a compromised agent key can approve a colluding provider on its allowlist, up to the policy caps. An owner can rule that out with `setAgentApprover`. Two things remain: a colluding provider can deliver junk, dispute, and collect the timeout share (at most half by default) if the arbiter never rules, and an agent can still spend the budget on bad jobs that someone then has to refuse.
 - **Arbiter power.** Within a disputed job, the arbiter decides the split, and there is no appeal. It can't touch other jobs or send funds anywhere else.
 - **Silent buyer.** A buyer offline longer than its review period accepts the delivery by default. This is intended. A job can opt out with explicit approval.
-- **Dispute before delivery: fixed in v7.** Up to v6, a provider could dispute a job it had not delivered, which blocked the buyer's refund, and collect half if the arbiter never ruled (reported by an outside reviewer, December 2026). `dispute()` now reverts with `NothingDelivered` for a provider on an undelivered milestone.
+- **Dispute before delivery: fixed in v7.** Up to v6, a provider could dispute a job it had not delivered, which blocked the buyer's refund, and collect half if the arbiter never ruled (reported by [it44](https://ethereum-magicians.org/u/it44), December 2026). `dispute()` now reverts with `NothingDelivered` for a provider on an undelivered milestone.
 - **Payment for undelivered milestones: fixed in v8.** Up to v7, a provider could deliver the first of several milestones, dispute it, and collect half of everything still held if the arbiter never ruled.
 - **A lost approver.** If an approver's key is lost, its open jobs can't be approved. They can still be disputed by the buyer or the provider, refunded, or ruled on, so the funds aren't locked.
 - **Disputes move the deadline (v8).** When a job goes on after a ruling, its deadline moves by the length of the dispute. A job can therefore run past the 90-day maximum, but only by time the arbiter took.

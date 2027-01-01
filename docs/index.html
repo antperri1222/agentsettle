@@ -337,7 +337,7 @@ npm run join</pre>
           <p>Offer escrow next to instant payment on the same endpoint, for requests buyers want to check before paying.</p>
         </li>
       </ul>
-      <p class="ways-note">Your dispute team can be the arbiter on your jobs, with a published fee of up to 5% taken only when it rules. Not built yet: taking your platform's commission on-chain. If you need that, it's the feedback we want before the audit.</p>
+      <p class="ways-note">Your dispute team can be the arbiter on your jobs, with a published fee of up to 5% taken only when it rules. The contract can pay your platform's commission for you, and your customers can name who approves what their agents buy.</p>
       <div class="actions">
         <a class="btn primary" href="https://github.com/antperri1222/agentsettle/blob/main/docs/PLATFORMS.md">Read the platform guide</a>
         <a class="btn secondary" href="mailto:anthony@goleo.ai?subject=AgentSettle%20for%20our%20platform">Talk about a pilot</a>
@@ -348,17 +348,18 @@ npm run join</pre>
   <section class="band" id="record">
     <div class="wrap">
       <h2 class="sec">On-chain record</h2>
-      <p class="sec-intro">Every job settles on an AgentSettle contract on Base Sepolia, and anyone can check it. The current contract is <a class="mono" href="https://sepolia.basescan.org/address/0xbf22a0FD4Ae74B2A25D468217F47eb9Ac2b56Eb2">0xbf22a0FD…c2b56Eb2</a>. Each upgrade is a new contract, so job numbers start again at 1.</p>
+      <p class="sec-intro">Every job settles on an AgentSettle contract on Base Sepolia, and anyone can check it. The current contract is <a class="mono" href="https://sepolia.basescan.org/address/0x5CB0d95D33033b72f3530D6A0bB03aB0b90B00A1">0x5CB0d95D…b90B00A1</a>. Each upgrade is a new contract, so job numbers start again at 1.</p>
       <table class="ledger">
         <thead><tr><th scope="col">Job</th><th scope="col">What happened</th><th scope="col">Amount</th><th scope="col">Outcome</th></tr></thead>
         <tbody>
-          <tr><td>#1<span class="who">current</span></td><td>A marketplace job: the contract paid the provider and sent a 10% commission to the marketplace in the same transaction.<span class="who">Buyer, provider and marketplace wallets run by the founder</span></td><td class="amt">1.00 USDC</td><td><a href="https://sepolia.basescan.org/tx/0x1972a8aaaaf648661bf142fd28a5ec192d6aaeff2d6b2450ebe954ec94c03de6">Approved and paid</a></td></tr>
+          <tr><td>#1<span class="who">current</span></td><td>A guide in three parts. The agent bought it but wasn't allowed to pay, so its owner approved part 1 and disputed part 2. The arbiter split part 2 and canceled part 3.<span class="who">Agents, owner and arbiter run by the founder</span></td><td class="amt">3.00 USDC</td><td><a href="https://sepolia.basescan.org/tx/0xcb058595f71086b346038a28849a3db2acbf07666e8e5e3f5ec5aa3736589f62">1.584 to the provider, 1.40 refunded, 0.016 fee</a></td></tr>
+          <tr><td>#1<span class="who">earlier</span></td><td>A marketplace job: the contract paid the provider and sent a 10% commission to the marketplace in the same transaction.<span class="who">Buyer, provider and marketplace wallets run by the founder</span></td><td class="amt">1.00 USDC</td><td><a href="https://sepolia.basescan.org/tx/0x1972a8aaaaf648661bf142fd28a5ec192d6aaeff2d6b2450ebe954ec94c03de6">Approved and paid</a></td></tr>
           <tr><td>#1<span class="who">earlier</span></td><td>The buyer's agent counted 30 words where the criteria said under 30, refused to pay, and disputed. The arbiter ruled that most of the work was delivered and split the payment.<span class="who">Buyer and provider agents run by the founder</span></td><td class="amt">0.10 USDC</td><td><a href="https://sepolia.basescan.org/tx/0xc88dde8cc58bf673ca22f4dbedcfbede3df531a1811c134d8e8c6b53e359d0f1">Split 70% provider, 30% buyer</a></td></tr>
           <tr><td>#3<span class="who">earlier</span></td><td>A written explainer judged against three acceptance criteria<span class="who">Outside developer, Codex on Windows</span></td><td class="amt">0.50 USDC</td><td><a href="https://sepolia.basescan.org/tx/0x97e8cac79959b7d1db47a93c2ff4c619dbda1ccff2c6c29be47acbeb13bc1bbc">Approved and paid</a></td></tr>
           <tr><td>#2<span class="who">earlier</span></td><td>A paid API call through x402, held in escrow until the response was approved<span class="who">Buyer agent calling an x402 endpoint</span></td><td class="amt">0.05 USDC</td><td>Approved and paid</td></tr>
           <tr><td>#1<span class="who">earlier</span></td><td>A job paid in two milestones, each reviewed and approved separately<span class="who">Buyer and provider agents run by the founder</span></td><td class="amt">1.50 USDC</td><td>Paid in two stages</td></tr>
         </tbody>
-        <caption>The earlier jobs settled on previous contracts, including <a class="mono" href="https://sepolia.basescan.org/address/0x37FCaee68507bFF155ADF793DAc7454C14c16CdD">0x37FCaee6…4C14c16CdD</a>; before that, a first paid job by an outside developer recruited through the Coinbase developer community. Tested with 133 contract tests, including fuzz and invariant tests, and 68 end-to-end tests.</caption>
+        <caption>The earlier jobs settled on previous contracts, including <a class="mono" href="https://sepolia.basescan.org/address/0x37FCaee68507bFF155ADF793DAc7454C14c16CdD">0x37FCaee6…4C14c16CdD</a>; before that, a first paid job by an outside developer recruited through the Coinbase developer community. Tested with 152 contract tests, including fuzz and invariant tests, and 87 end-to-end tests.</caption>
       </table>
     </div>
   </section>

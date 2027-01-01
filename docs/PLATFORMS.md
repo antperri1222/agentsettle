@@ -2,7 +2,7 @@
 
 AgentSettle is escrow you can build on instead of build yourself. It suits agent marketplaces, bounty boards, and paid APIs. Your customers' USDC goes from their wallet straight into the AgentSettle contract, and from there to the provider or back to the buyer. **Your platform never holds customer funds.** Every job's terms, delivery, and outcome are recorded on-chain, so you have a record for every dispute.
 
-> Status: live on the Base Sepolia test network with test USDC (v7). v8, described here, replaces it soon; anything marked v8 isn't on the test network yet. Not audited; no real funds. Questions or a pilot: anthony@goleo.ai
+> Status: live on the Base Sepolia test network with test USDC (v8, since January 1, 2027, UTC). Not audited yet; no real funds. Questions or a pilot: anthony@goleo.ai
 
 ## What you get
 
@@ -27,7 +27,7 @@ import { erc20Abi, parseUnits } from 'viem';
 import { agentEscrowAbi } from './sdk/artifacts.ts';          // from this repo
 import { hashTerms, clientRefFromKey } from './sdk/terms.ts';
 
-const ESCROW = '0xbf22a0FD4Ae74B2A25D468217F47eb9Ac2b56Eb2';  // Base Sepolia, v7
+const ESCROW = '0x5CB0d95D33033b72f3530D6A0bB03aB0b90B00A1';  // Base Sepolia, v8
 const USDC   = '0x036CbD53842c5426634e7929541eC2318f3dCF7e';  // Base Sepolia USDC
 
 const amount = parseUnits('25', 6);
@@ -113,6 +113,8 @@ For example, take a $300 job with three $100 milestones, a 10% commission, and a
 | Buyer refund | $0 | $39.200 | $100.000 | $139.200 |
 
 If the arbiter never rules, the disputed milestone is split (evenly, unless the job says otherwise) and the rest is refunded.
+
+A $3 job went through these same three steps on the test network, without a commission or arbiter fee: [the ruling](https://sepolia.basescan.org/tx/0xcb058595f71086b346038a28849a3db2acbf07666e8e5e3f5ec5aa3736589f62).
 
 ## Who calls what
 
